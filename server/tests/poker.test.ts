@@ -1,4 +1,5 @@
-import { Card } from '../../shared/types';
+import { Card, POKER_TIERS } from '../../shared/types';
+import { PokerTable } from '../src/game/poker/pokerTable';
 import { evaluatePokerHand, comparePokerHands, PokerHandResult } from '../src/game/poker/handRanker';
 import { startPokerGame, pokerAction, getClientState } from '../src/game/poker/gameSession';
 
@@ -6,6 +7,55 @@ import { startPokerGame, pokerAction, getClientState } from '../src/game/poker/g
 function card(rank: string, suit: string): Card {
   return { rank: rank as Card['rank'], suit: suit as Card['suit'] };
 }
+
+describe('PokerTable', () => {
+  let table: PokerTable;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    table = new PokerTable('test', { ...POKER_TIERS[0], minBuyIn: 1 });
+  });
+
+  afterEach(() => {
+    table.destroy();
+    jest.useRealTimers();
+  });
+
+  test('the big blind gets an option and both players must check the flop', () => {
+    table.sitDown('a', 'A', 500);
+    table.sitDown('b', 'B', 500);
+    table.startHand();
+    table.doAction('a', 'call');
+    expect(table.phase).toBe('preflop');
+    expect(table.doAction('b', 'check').ok).toBe(true);
+    table.doAction('b', 'check');
+    expect(table.phase).toBe('flop');
+    table.doAction('a', 'check');
+    expect(table.phase).toBe('turn');
+  });
+
+  test('a short stack cannot win the side pot', () => {
+    table.sitDown('a', 'A', 50);
+    table.sitDown('b', 'B', 100);
+    table.sitDown('c', 'C', 100);
+    table.startHand();
+    table.doAction('a', 'all_in');
+    table.doAction('b', 'call');
+    expect(table.pots).toEqual([
+      { amount: 150, eligible: ['a', 'b', 'c'] },
+      { amount: 100, eligible: ['b', 'c'] },
+    ]);
+  });
+
+  test('an all-in small blind goes straight to showdown heads-up', () => {
+    table.sitDown('a', 'A', 50);
+    table.sitDown('b', 'B', 500);
+    table.startHand();
+    expect(table.phase).toBe('showdown');
+    expect(table.communityCards).toHaveLength(5);
+    expect(table.seats[1]!.chips).toBeGreaterThanOrEqual(450);
+  });
+});
 
 describe('Hand Evaluator', () => {
   test('detects Royal Flush', () => {
