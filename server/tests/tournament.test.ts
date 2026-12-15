@@ -1,14 +1,20 @@
 import { Tournament, DEFAULT_SNG_BLINDS, SNG_6_PAYOUT, SNG_9_PAYOUT } from '../src/game/poker/tournament';
 import { TournamentManager } from '../src/game/poker/tournamentManager';
 
+const mockPatch = jest.fn();
+const mockCreate = jest.fn();
 jest.mock('../src/config/cosmos', () => ({
   getContainer: () => ({
-    item: () => ({ read: async () => ({ resource: { chips: 10000 } }), replace: async () => {} }),
-    items: { create: async () => {} },
+    item: () => ({ read: async () => ({ resource: { chips: 10000 } }), patch: mockPatch }),
+    items: { create: mockCreate },
   }),
 }));
 
-beforeEach(() => { jest.useFakeTimers(); });
+beforeEach(() => {
+  jest.useFakeTimers();
+  mockPatch.mockReset().mockResolvedValue({});
+  mockCreate.mockReset().mockResolvedValue({});
+});
 afterEach(() => { jest.clearAllTimers(); jest.useRealTimers(); });
 
 function fill(count: number, seats = count) {
@@ -77,6 +83,55 @@ test('T04: wrapped list supports payload and callback-only requests, with viewer
   expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: true }));
   handlers['tournament:list'](ack);
   expect(ack.mock.calls[1][0].tournaments[0]).toMatchObject({ registeredPlayers: 1, myInfo: { userId: 'p0' } });
+  manager.shutdownAll();
+});
+
+test('failed last debit does not start a tournament or add to the pool', async () => {
+  const { tournament, manager, handlers } = lobby();
+  for (let i = 1; i < 6; i++) tournament.register(`p${i}`, 'Player');
+  mockPatch.mockRejectedValueOnce(new Error('offline'));
+  const ack = jest.fn();
+  await handlers['tournament:register']({ tournamentId: tournament.id }, ack);
+  expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  expect(tournament.status).toBe('registration');
+  expect(tournament.players.has('p0')).toBe(false);
+  expect(tournament.prizePool).toBe(5000);
+  manager.shutdownAll();
+});
+
+test('failed refund preserves registration for a retry', async () => {
+  const { tournament, manager, handlers } = lobby();
+  const payload = { tournamentId: tournament.id };
+  await handlers['tournament:register'](payload);
+  mockPatch.mockRejectedValueOnce(new Error('offline'));
+  const ack = jest.fn();
+  await handlers['tournament:unregister'](payload, ack);
+  expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  expect(tournament.players.has('p0')).toBe(true);
+  await handlers['tournament:unregister'](payload, ack);
+  expect(ack).toHaveBeenLastCalledWith({ ok: true });
+  expect(tournament.prizePool).toBe(0);
+  manager.shutdownAll();
+});
+
+test('failed credit is retried before announcement and replay cannot pay twice', async () => {
+  const { tournament, manager, socket } = lobby();
+  const results = [{ userId: 'p0', displayName: 'P', place: 1, prize: 3900 }];
+  let balance = 0;
+  const receipts = new Set<string>();
+  mockPatch.mockRejectedValueOnce(new Error('offline')).mockImplementation(async ({ condition, operations }) => {
+    const key = operations[0].path.slice(1);
+    if (condition.includes(key) && receipts.has(key)) throw { code: 412 };
+    receipts.add(key);
+    balance += operations[1].value;
+  });
+  await manager['_handleTournamentEnd'](tournament, results);
+  expect(mockCreate).not.toHaveBeenCalled();
+  expect(socket.emit).not.toHaveBeenCalled();
+  await jest.advanceTimersByTimeAsync(5000);
+  expect(socket.emit).toHaveBeenCalledWith('tournament:result', expect.objectContaining({ prize: 3900 }));
+  await manager['_handleTournamentEnd'](tournament, results);
+  expect(balance).toBe(3900);
   manager.shutdownAll();
 });
 

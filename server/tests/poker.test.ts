@@ -1,5 +1,6 @@
 import { Card, POKER_TIERS } from '../../shared/types';
 import { PokerTable } from '../src/game/poker/pokerTable';
+import { PrivateRoomManager } from '../src/game/poker/privateRoomManager';
 import { buyIn, saveChips, seatPlayer } from '../src/game/poker/cashChips';
 import { getContainer } from '../src/config/cosmos';
 import { evaluatePokerHand, comparePokerHands, PokerHandResult } from '../src/game/poker/handRanker';
@@ -96,8 +97,60 @@ describe('PokerTable', () => {
     seat.chips += 50;
     await saveChips(seat);
     expect(patch).toHaveBeenCalledTimes(2);
-    expect(patch).toHaveBeenNthCalledWith(1, [{ op: 'incr', path: '/chips', value: -200 }]);
-    expect(patch).toHaveBeenNthCalledWith(2, [{ op: 'incr', path: '/chips', value: 50 }]);
+    expect(patch.mock.calls.map(([body]) => body.operations[0].value)).toEqual([-200, 50]);
+  });
+
+  test('a failed final save retains the stack reservation until the retry succeeds', async () => {
+    const patch = jest.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({});
+    (getContainer as jest.Mock).mockReturnValue({ item: () => ({ patch }) });
+    const other = new PokerTable('other', POKER_TIERS[0]);
+    seatPlayer(table, 'owner', 'Owner', 1000);
+    expect(seatPlayer(other, 'owner', 'Owner', 1000)).toBe(-1);
+    table.seats[0]!.chips += 500;
+    table.standUp('owner');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(buyIn(other, 'owner', 'Owner', 1000, 1000)).toBe(false);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch.mock.calls[0][0].operations[0].value).toBe(500);
+    expect(patch.mock.calls[1]).toEqual(patch.mock.calls[0]);
+    expect(seatPlayer(other, 'owner', 'Owner', 1500)).toBe(0);
+    other.destroy();
+  });
+
+  test('returning before cleanup keeps the seat but does not undo the fold', () => {
+    for (const id of ['a', 'b', 'c']) table.sitDown(id, id, 1000);
+    table.startHand();
+    table.standUp('a');
+    expect(table.sitDown('a', 'a', 1000)).toBe(0);
+    expect(table.seats[0]!.folded).toBe(true);
+    table.doAction('b', 'fold');
+    jest.advanceTimersToNextTimer();
+    expect(table.seats[0]?.folded).toBe(false);
+    expect(table.seats[0]?.holeCards).toHaveLength(2);
+  });
+
+  test('destroy cancels pending deals', () => {
+    table.sitDown('a', 'A', 1000);
+    table.sitDown('b', 'B', 1000);
+    table.destroy();
+    jest.advanceTimersByTime(2000);
+    expect(table.handNumber).toBe(0);
+    expect(table.seats[0]?.chips).toBe(1000);
+  });
+
+  test('closing an active room stops the clock and returns all unfinished bets', async () => {
+    const manager = new PrivateRoomManager();
+    manager['rooms'].set('test', { table } as any);
+    table.sitDown('a', 'A', 1000);
+    table.sitDown('b', 'B', 1000);
+    table.startHand();
+    table.doAction('a', 'call');
+    table.doAction('b', 'check');
+    table.doAction('b', 'raise', 100);
+    await manager['_closeRoom']('test');
+    expect(jest.getTimerCount()).toBe(0);
+    expect(table.seats.slice(0, 2).map(s => s?.chips)).toEqual([1000, 1000]);
   });
 
   test('a full table can run out the board without exhausting the deck', () => {

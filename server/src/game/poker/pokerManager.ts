@@ -1,6 +1,6 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { PokerTable } from './pokerTable';
-import { buyIn, saveChips, seatPlayer } from './cashChips';
+import { buyIn, saveChips, seatedElsewhere, seatPlayer } from './cashChips';
 import { POKER_TIERS, TableTier, type PokerTierConfig, type PokerTableSummary, type PokerSeat } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
 import { botDecision } from './botAI';
@@ -81,13 +81,17 @@ export class PokerManager {
         return;
       }
 
+      if (seatedElsewhere(table, userId)) {
+        socket.emit('error', { message: 'Leave your current table and wait for settlement first' });
+        return;
+      }
       const roomName = `poker:${tableId}`;
       socket.join(roomName);
       (socket as any)._pokerTableId = tableId;
 
       // Load user chips from Cosmos
       const chips = await this._loadUserChips(userId);
-      if (chips < table.config.minBuyIn) {
+      if (chips < table.config.minBuyIn && !table.seats.some(s => s?.userId === userId)) {
         // Let them spectate but don't sit down
         socket.emit('poker:table_state', table.getState(userId));
         return;
@@ -108,12 +112,6 @@ export class PokerManager {
     socket.on('poker:leave_table', ({ tableId }: { tableId: string }) => {
       const table = this.tables.get(tableId);
       if (!table) return;
-
-      const seat = table.seats.find(s => s?.userId === userId);
-      if (seat) {
-        // Save remaining chips back to user account
-        void saveChips(seat);
-      }
 
       table.standUp(userId);
       socket.leave(`poker:${tableId}`);
@@ -198,7 +196,6 @@ export class PokerManager {
         if (table) {
           const seat = table.seats.find(s => s?.userId === userId);
           if (seat) {
-            void saveChips(seat);
             table.standUp(userId);
             this._broadcastTableState(table);
           }
@@ -233,8 +230,7 @@ export class PokerManager {
   private async _handleHandComplete(table: PokerTable, winners: { seatIndex: number; amount: number; hand?: string }[]): Promise<void> {
     // Persist chip balances for human players
     for (const seat of table.seats) {
-      if (!seat || seat.isBot) continue;
-      await saveChips(seat);
+      if (seat && !seat.isBot) void saveChips(seat);
     }
 
     // Broadcast hand result

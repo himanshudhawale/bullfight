@@ -67,6 +67,8 @@ export class TournamentManager {
 
   // Map userId → tournamentId for quick lookup
   private playerTournaments = new Map<string, string>();
+  private changingEntries = new Set<string>();
+  private changingPlayers = new Set<string>();
 
   init(io: SocketIOServer): void {
     this.io = io;
@@ -174,7 +176,18 @@ export class TournamentManager {
         return;
       }
 
-      // Deduct buy-in + entry fee from account
+      if (this.changingEntries.has(tournamentId) || this.changingPlayers.has(userId)) {
+        ack?.({ ok: false, error: 'Registration busy, please retry' });
+        return;
+      }
+      if (tournament.status !== 'registration' || tournament.players.has(userId) ||
+          tournament.players.size >= tournament.config.maxPlayers) {
+        ack?.({ ok: false, error: 'Registration unavailable' });
+        return;
+      }
+      // Keep the last seat from starting a hand before its debit is confirmed.
+      this.changingEntries.add(tournamentId);
+      this.changingPlayers.add(userId);
       const totalCost = tournament.config.buyIn + tournament.config.entryFee;
       try {
         const container = getContainer('users');
@@ -185,20 +198,15 @@ export class TournamentManager {
         }
 
         const displayName = user.displayName || 'Player';
-        const result = tournament.register(userId, displayName);
-        if (!result.ok) {
-          ack?.({ ok: false, error: result.error });
-          return;
-        }
-
-        // Deduct chips
-        user.chips -= totalCost;
-        await container.item(userId, userId).replace(user);
-
+        await container.item(userId, userId).patch({
+          condition: `FROM c WHERE c.chips >= ${totalCost}`,
+          operations: [{ op: 'incr', path: '/chips', value: -totalCost }],
+        });
+        tournament.register(userId, displayName);
         this.playerTournaments.set(userId, tournamentId);
 
         // Join Socket.IO room
-        const sockets = await this.io!.fetchSockets();
+        const sockets = await this.io!.fetchSockets().catch(() => [socket]);
         for (const s of sockets) {
           if ((s as any).userId === userId) {
             s.join(`tournament:${tournamentId}`);
@@ -209,6 +217,9 @@ export class TournamentManager {
       } catch (err) {
         console.error('[tournament] registration error:', err);
         ack?.({ ok: false, error: 'Registration failed' });
+      } finally {
+        this.changingEntries.delete(tournamentId);
+        this.changingPlayers.delete(userId);
       }
     });
 
@@ -220,25 +231,30 @@ export class TournamentManager {
         return;
       }
 
-      const result = tournament.unregister(userId);
-      if (!result.ok) {
-        ack?.({ ok: false, error: result.error });
+      if (tournament.status !== 'registration' || !tournament.players.has(userId)) {
+        ack?.({ ok: false, error: 'Cannot unregister' });
         return;
       }
-
-      // Refund buy-in + fee
+      if (this.changingEntries.has(tournamentId) || this.changingPlayers.has(userId)) {
+        ack?.({ ok: false, error: 'Registration busy, please retry' });
+        return;
+      }
+      this.changingEntries.add(tournamentId);
+      this.changingPlayers.add(userId);
       const totalCost = tournament.config.buyIn + tournament.config.entryFee;
       try {
-        const container = getContainer('users');
-        const { resource: user } = await container.item(userId, userId).read();
-        if (user) {
-          user.chips += totalCost;
-          await container.item(userId, userId).replace(user);
-        }
-      } catch { /* non-critical */ }
-
-      this.playerTournaments.delete(userId);
-      ack?.({ ok: true });
+        await getContainer('users').item(userId, userId).patch([
+          { op: 'incr', path: '/chips', value: totalCost },
+        ]);
+        tournament.unregister(userId);
+        this.playerTournaments.delete(userId);
+        ack?.({ ok: true });
+      } catch {
+        ack?.({ ok: false, error: 'Refund failed, please retry' });
+      } finally {
+        this.changingEntries.delete(tournamentId);
+        this.changingPlayers.delete(userId);
+      }
     });
 
     // ---- Get Tournament State ----
@@ -363,6 +379,7 @@ export class TournamentManager {
     const container = getContainer('users');
     const dataContainer = getContainer('data');
     const now = new Date().toISOString();
+    const unpaid: Tournament['results'] = [];
 
     for (const result of results) {
       if (result.userId.startsWith('bot:')) continue;
@@ -370,17 +387,24 @@ export class TournamentManager {
       // Credit prize chips
       if (result.prize > 0) {
         try {
-          const { resource: user } = await container.item(result.userId, result.userId).read();
-          if (user) {
-            user.chips += result.prize;
-            user.gamesPlayed = (user.gamesPlayed || 0) + 1;
-            if (result.place === 1) {
-              user.gamesWon = (user.gamesWon || 0) + 1;
-            }
-            await container.item(result.userId, result.userId).replace(user);
-          }
+          // Record the receipt and credit in the same atomic account update.
+          const receipt = `paid_${tournament.id}`;
+          await container.item(result.userId, result.userId).patch({
+            condition: `FROM c WHERE NOT IS_DEFINED(c["${receipt}"])`,
+            operations: [
+              { op: 'set', path: `/${receipt}`, value: true },
+              { op: 'incr', path: '/chips', value: result.prize },
+              { op: 'incr', path: '/gamesPlayed', value: 1 },
+              { op: 'incr', path: '/gamesWon', value: result.place === 1 ? 1 : 0 },
+            ],
+          });
         } catch (err) {
-          console.error(`[tournament] chip credit error for ${result.userId}:`, err);
+          // The conditional patch returns 412 if the credit already succeeded.
+          if ((err as { code?: number }).code !== 412) {
+            console.error(`[tournament] chip credit error for ${result.userId}:`, err);
+            unpaid.push(result);
+            continue;
+          }
         }
       }
 
@@ -399,7 +423,11 @@ export class TournamentManager {
           createdAt: now,
           ttl: 90 * 24 * 60 * 60, // 90 day retention
         });
-      } catch { /* non-critical */ }
+      } catch (error) {
+        if ((error as { code?: number }).code === 409) continue;
+        unpaid.push(result);
+        continue;
+      }
 
       // Send final result
       this._emitToUser(result.userId, 'tournament:result', {
@@ -410,6 +438,10 @@ export class TournamentManager {
       });
     }
 
+    if (unpaid.length) {
+      setTimeout(() => this._handleTournamentEnd(tournament, unpaid), 5000);
+      return;
+    }
     // Cleanup after delay
     setTimeout(() => {
       this.tournaments.delete(tournament.id);

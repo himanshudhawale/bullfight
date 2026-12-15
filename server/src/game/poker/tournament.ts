@@ -438,7 +438,6 @@ export class Tournament {
     table.onStateChange = null;
     table.onHandComplete = null;
     table.destroy();
-    // A queued auto-deal may still fire after destroy().
     table.seats.fill(null);
   }
 

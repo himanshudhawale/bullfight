@@ -2,7 +2,7 @@
 
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { PokerTable } from './pokerTable';
-import { buyIn, saveChips, seatPlayer } from './cashChips';
+import { buyIn, saveChips, seatedElsewhere, seatPlayer } from './cashChips';
 import { PokerTierConfig, TableTier, PokerTableSummary } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
 import { botDecision } from './botAI';
@@ -192,13 +192,17 @@ export class PrivateRoomManager {
         } catch { /* allow join on error */ }
       }
 
+      if (seatedElsewhere(room.table, userId)) {
+        ack?.({ ok: false, error: 'Leave your current table and wait for settlement first' });
+        return;
+      }
       const socketRoomName = `private_poker:${roomId}`;
       socket.join(socketRoomName);
       (socket as any)._privateRoomId = roomId;
 
       // Load chips and auto-sit
-      const chips = await this._loadUserChips(userId);
-      if (chips < room.config.minBuyIn) {
+        const chips = await this._loadUserChips(userId);
+        if (chips < room.config.minBuyIn && !room.table.seats.some(s => s?.userId === userId)) {
         // Spectate only
         ack?.({ ok: true, spectating: true });
         socket.emit('poker:table_state', room.table.getState(userId));
@@ -226,7 +230,6 @@ export class PrivateRoomManager {
 
       const seat = room.table.seats.find(s => s?.userId === userId);
       if (seat) {
-        void saveChips(seat);
         room.table.standUp(userId);
       }
 
@@ -363,7 +366,6 @@ export class PrivateRoomManager {
         if (room) {
           const seat = room.table.seats.find(s => s?.userId === userId);
           if (seat) {
-            void saveChips(seat);
             room.table.standUp(userId);
             this._broadcastTableState(room.table);
           }
@@ -406,7 +408,7 @@ export class PrivateRoomManager {
   private async _handleHandComplete(table: PokerTable, winners: { seatIndex: number; amount: number; hand?: string }[]): Promise<void> {
     for (const seat of table.seats) {
       if (!seat || seat.isBot) continue;
-      await saveChips(seat);
+      void saveChips(seat);
     }
     if (this.io) {
       this.io.in(`private_poker:${table.tableId}`).emit('poker:hand_result', {
@@ -443,11 +445,8 @@ export class PrivateRoomManager {
     const room = this.rooms.get(roomId);
     if (!room) return;
 
-    // Save chips for all seated players
-    for (const seat of room.table.seats) {
-      if (!seat || seat.isBot) continue;
-      await saveChips(seat);
-    }
+    this.rooms.delete(roomId);
+    room.table.destroy();
 
     // Notify all clients in the room
     if (this.io) {
@@ -468,7 +467,6 @@ export class PrivateRoomManager {
     // Remove from Cosmos
     await this._deletePersistedRoom(roomId);
 
-    this.rooms.delete(roomId);
     console.log(`🏠 Room closed: ${roomId}`);
   }
 
