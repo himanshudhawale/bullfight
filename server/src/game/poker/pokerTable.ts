@@ -35,6 +35,7 @@ export class PokerTable {
   private actionTimer: ReturnType<typeof setInterval> | null = null;
   private showdownTimer: ReturnType<typeof setTimeout> | null = null;
   private handInProgress = false;
+  private actedThisStreet = new Set<number>();
 
   // Callbacks
   onStateChange: ((table: PokerTable) => void) | null = null;
@@ -148,26 +149,9 @@ export class PokerTable {
     this.deckIdx = 0;
     this._dealHoleCards();
 
-    // Post blinds
-    this._postBlinds();
-
-    // Set active player (first to act preflop = after big blind)
-    const bbSeat = activePlayers.length === 2
-      ? this.dealerSeat  // heads-up: dealer is SB and acts first preflop... wait no
-      : this._nextActiveSeat(this._nextActiveSeat(this.dealerSeat)); // skip SB and BB
-
-    // Heads-up special: dealer = SB, other = BB. Preflop: SB (dealer) acts first
-    if (activePlayers.length === 2) {
-      this.activeSeat = this.dealerSeat; // SB/dealer acts first preflop in heads-up
-    } else {
-      // UTG = seat after BB
-      const sbSeat = this._nextActiveSeat(this.dealerSeat);
-      const bbSeatIdx = this._nextActiveSeat(sbSeat);
-      this.activeSeat = this._nextActiveSeat(bbSeatIdx);
-    }
-
-    this._startActionTimer();
-    this.onStateChange?.(this);
+    this.actedThisStreet.clear();
+    this.activeSeat = this._postBlinds();
+    this._advanceTurn(false);
   }
 
   // =========================================================================
@@ -289,8 +273,9 @@ export class PokerTable {
   // Turn management
   // =========================================================================
 
-  private _advanceTurn(): void {
+  private _advanceTurn(afterAction = true): void {
     this._clearActionTimer();
+    if (afterAction) this.actedThisStreet.add(this.activeSeat);
 
     // Check if betting round is complete
     if (this._isBettingRoundComplete()) {
@@ -307,32 +292,10 @@ export class PokerTable {
 
   private _isBettingRoundComplete(): boolean {
     const active = this._activePlayers().filter(s => !s.folded && !s.allIn);
-    if (active.length === 0) return true;
-    // All active (non-folded, non-all-in) players have matched the current bet
-    // and each has had a chance to act
-    return active.every(s => s.currentBet === this.currentBet) && this._allHaveActed();
-  }
-
-  private _allHaveActed(): boolean {
-    // After any raise, we need everyone else to act again
-    // The simplest check: we've gone around and everyone matches currentBet
-    const active = this._activePlayers().filter(s => !s.folded && !s.allIn);
-    if (active.length === 0) return true;
-
-    // Find next seat that would act — if it loops back to where action started after last raise, round is done
-    const nextSeat = this._nextActingSeat(this.activeSeat);
-    if (nextSeat < 0) return true;
-
-    const nextPlayer = this.seats[nextSeat];
-    if (!nextPlayer || nextPlayer.folded || nextPlayer.allIn) return true;
-
-    // If the next player already matches and it's not the first action
-    if (nextPlayer.currentBet === this.currentBet && this.lastAction !== null) {
-      // Check if everyone matches
-      return active.every(s => s.currentBet === this.currentBet);
+    if (active.length <= 1) {
+      return active.length === 0 || active[0].currentBet >= this.currentBet;
     }
-
-    return false;
+    return active.every(s => this.actedThisStreet.has(s.seatIndex) && s.currentBet === this.currentBet);
   }
 
   private _advancePhase(): void {
@@ -372,6 +335,7 @@ export class PokerTable {
     }
 
     // Reset for new street
+    this.actedThisStreet.clear();
     this.currentBet = 0;
     this.minRaise = this.config.bigBlind;
     for (const seat of this.seats) {
@@ -423,9 +387,9 @@ export class PokerTable {
   // Blinds
   // =========================================================================
 
-  private _postBlinds(): void {
+  private _postBlinds(): number {
     const active = this._activePlayers().filter(s => !s.folded);
-    if (active.length < 2) return;
+    if (active.length < 2) return -1;
 
     let sbSeat: PokerSeat;
     let bbSeat: PokerSeat;
@@ -453,7 +417,8 @@ export class PokerTable {
     bbSeat.totalBetThisRound = bbAmount;
     if (bbSeat.chips <= 0) bbSeat.allIn = true;
 
-    this.currentBet = bbAmount;
+    this.currentBet = active.length === 2 ? bbAmount : this.config.bigBlind;
+    return bbSeat.seatIndex;
   }
 
   // =========================================================================
@@ -472,14 +437,12 @@ export class PokerTable {
       const level = seat.totalBetThisRound;
       if (level <= prevLevel) continue;
 
-      const potAmount = (level - prevLevel) * bettors.filter(s => s.totalBetThisRound >= level).length;
-      // But we also collect from those between prevLevel and level
       let amount = 0;
       const eligible: string[] = [];
       for (const s of bettors) {
         const contribution = Math.min(s.totalBetThisRound, level) - Math.min(s.totalBetThisRound, prevLevel);
         amount += contribution;
-        if (!s.folded) eligible.push(s.userId!);
+        if (!s.folded && contribution > 0) eligible.push(s.userId!);
       }
 
       if (amount > 0) {
