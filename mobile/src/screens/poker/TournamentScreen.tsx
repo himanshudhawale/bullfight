@@ -13,7 +13,7 @@ import {
 import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { socketService } from '../../services/socket';
-import { useAuthStore } from '../../stores/authStore';
+import type { Card, PokerTableState } from '../../../../shared/types';
 import PremiumIcon from '../../components/PremiumIcon';
 import {
   colors,
@@ -38,39 +38,20 @@ interface Tournament {
   id: string;
   name: string;
   buyIn: number;
-  playersRegistered: number;
+  registeredPlayers: number;
   maxPlayers: number;
   prizePool: number;
-  status: 'registering' | 'in_progress' | 'complete';
-  blindLevel?: number;
-  smallBlind?: number;
-  bigBlind?: number;
-  nextBlindIn?: number;
-  rebuyAvailable?: boolean;
-}
-
-interface TournamentState {
-  tournamentId: string;
-  blindLevel: number;
-  smallBlind: number;
-  bigBlind: number;
+  status: 'registration' | 'running' | 'final_table' | 'finished' | 'cancelled';
+  myInfo: { userId: string; tableId: string | null; chips: number; eliminated: boolean } | null;
+  currentBlinds: { level: number; smallBlind: number; bigBlind: number } | null;
   nextBlindIn: number;
   playersRemaining: number;
-  yourStack: number;
   averageStack: number;
-  pot: number;
-  communityCards: string[];
-  yourCards: string[];
-  currentBet: number;
-  canCheck: boolean;
-  canRaise: boolean;
-  minRaise: number;
-  maxRaise: number;
   rebuyAvailable: boolean;
-  isYourTurn: boolean;
 }
 
 interface TournamentResult {
+  tournamentId: string;
   place: number;
   prize: number;
   results?: { place: number; displayName: string; prize: number }[];
@@ -85,11 +66,15 @@ const formatChips = (n: number): string => {
   return n.toLocaleString();
 };
 
+const playing = (s: Tournament['status']) => s === 'running' || s === 'final_table';
 const statusColor = (s: Tournament['status']) =>
-  s === 'registering' ? colors.green : s === 'in_progress' ? colors.warning : colors.textMuted;
+  s === 'registration' ? colors.green : playing(s) ? colors.warning : colors.textMuted;
 
 const statusLabel = (s: Tournament['status']) =>
-  s === 'registering' ? 'Registering' : s === 'in_progress' ? 'In Progress' : 'Complete';
+  s === 'registration' ? 'Registering' : playing(s) ? 'In Progress' : 'Complete';
+
+const cardLabel = ({ rank, suit }: Card) =>
+  rank + ({ hearts: '♥', diamonds: '♦', clubs: '♣', spades: '♠' })[suit];
 
 const formatTimer = (secs: number) => {
   const m = Math.floor(secs / 60);
@@ -103,18 +88,16 @@ const formatTimer = (secs: number) => {
 export default function TournamentScreen() {
   const navigation = useNavigation<any>();
   const route = useRoute<RouteProp<TournamentRouteParams, 'Tournament'>>();
-  const user = useAuthStore((s) => s.user);
 
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [registeredIds, setRegisteredIds] = useState<Set<string>>(new Set());
 
   // Detail / in-game state
-  const [activeId, setActiveId] = useState<string | null>(
-    route.params?.tournamentId ?? null,
-  );
-  const [gameState, setGameState] = useState<TournamentState | null>(null);
+  const [detail, setDetail] = useState<Tournament | null>(null);
+  const [snapshot, setSnapshot] = useState<PokerTableState | null>(null);
+  const activeId = detail?.id;
+  const table = snapshot?.tableId === detail?.myInfo?.tableId ? snapshot : null;
   const [raiseAmount, setRaiseAmount] = useState(0);
 
   // Results modal
@@ -125,21 +108,20 @@ export default function TournamentScreen() {
   const blindTimer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // ------ Socket helpers --------------------------------------------------
-  const socket = () => socketService.getSocket();
-
   const fetchList = useCallback(() => {
-    socket()?.emit('tournament:list', (data: Tournament[]) => {
-      if (Array.isArray(data)) setTournaments(data);
+    socketService.listTournaments((res) => {
+      const list = Array.isArray(res) ? res : res?.tournaments;
+      if (Array.isArray(list)) setTournaments(list);
       setLoading(false);
       setRefreshing(false);
     });
   }, []);
 
   const fetchState = useCallback((id: string) => {
-    socket()?.emit('tournament:state', { tournamentId: id }, (state: TournamentState) => {
-      if (state) {
-        setGameState(state);
-        setRaiseAmount(state.minRaise);
+    socketService.getTournamentState(id, (res) => {
+      if (res?.ok && res.state?.id === id) {
+        setDetail(res.state);
+        setSnapshot(res.table ?? null);
       }
     });
   }, []);
@@ -149,38 +131,24 @@ export default function TournamentScreen() {
     fetchList();
     refreshInterval.current = setInterval(fetchList, 10_000);
 
-    const onList = (data: Tournament[]) => {
-      if (Array.isArray(data)) setTournaments(data);
+    const onUpdate = (state: Tournament) => {
+      setTournaments(prev => prev.map(t => t.id === state.id ? state : t));
+      if (state.myInfo && !state.myInfo.eliminated && playing(state.status)) setDetail(state);
     };
-    const onUpdate = (state: TournamentState) => {
-      if (activeId && state.tournamentId === activeId) {
-        setGameState(state);
-        setRaiseAmount(state.minRaise);
-      }
+    const onEliminated = (data: { tournamentId: string; place: number }) => {
+      setDetail(prev => prev?.id === data.tournamentId ? null : prev);
+      setResult({ ...data, prize: 0 });
     };
-    const onStart = ({ tournamentId }: { tournamentId: string }) => {
-      if (registeredIds.has(tournamentId)) {
-        setActiveId(tournamentId);
-        fetchState(tournamentId);
-      }
-    };
-    const onEliminated = (data: { place: number; prize: number }) => {
-      setResult({ place: data.place, prize: data.prize });
-    };
-    const onComplete = ({ results }: { results: TournamentResult['results'] }) => {
-      if (results) {
-        const me = results.find((r) => r.displayName === user?.displayName);
-        setResult({ place: me?.place ?? 0, prize: me?.prize ?? 0, results });
-      }
-      setActiveId(null);
-      setGameState(null);
+    const onResult = (data: TournamentResult) => {
+      setResult(data);
+      setDetail(prev => prev?.id === data.tournamentId ? null : prev);
+      fetchList();
     };
 
-    socketService.on('tournament:list', onList);
-    socketService.on('tournament:update', onUpdate);
-    socketService.on('tournament:start', onStart);
+    socketService.on('tournament:state', onUpdate);
+    socketService.on('poker:table_state', setSnapshot);
     socketService.on('tournament:eliminated', onEliminated);
-    socketService.on('tournament:complete', onComplete);
+    socketService.on('tournament:result', onResult);
 
     // If opened with a specific tournamentId, fetch its state
     if (route.params?.tournamentId) fetchState(route.params.tournamentId);
@@ -190,19 +158,18 @@ export default function TournamentScreen() {
     return () => {
       if (refreshInterval.current) clearInterval(refreshInterval.current);
       if (blindTimer.current) clearInterval(blindTimer.current);
-      socketService.off('tournament:list', onList);
-      socketService.off('tournament:update', onUpdate);
-      socketService.off('tournament:start', onStart);
+      socketService.off('tournament:state', onUpdate);
+      socketService.off('poker:table_state', setSnapshot);
       socketService.off('tournament:eliminated', onEliminated);
-      socketService.off('tournament:complete', onComplete);
+      socketService.off('tournament:result', onResult);
     };
   }, []);
 
   // Blind countdown
   useEffect(() => {
-    if (!gameState) return;
+    if (!activeId) return;
     blindTimer.current = setInterval(() => {
-      setGameState((prev) =>
+      setDetail((prev) =>
         prev && prev.nextBlindIn > 0
           ? { ...prev, nextBlindIn: prev.nextBlindIn - 1 }
           : prev,
@@ -211,35 +178,37 @@ export default function TournamentScreen() {
     return () => {
       if (blindTimer.current) clearInterval(blindTimer.current);
     };
-  }, [gameState?.blindLevel]);
+  }, [activeId]);
+
+  useEffect(() => {
+    setRaiseAmount(table?.minRaise ?? 0);
+  }, [table?.minRaise, table?.handNumber, table?.tableId]);
 
   // ------ Actions ---------------------------------------------------------
   const handleRegister = (id: string) => {
-    socket()?.emit('tournament:register', { tournamentId: id }, (res: any) => {
-      if (res?.success) setRegisteredIds((prev) => new Set(prev).add(id));
+    socketService.registerTournament(id, (res) => {
+      if (!res?.ok) return;
+      fetchList();
+      if (res.state && playing(res.state.status)) fetchState(id);
     });
   };
 
   const handleUnregister = (id: string) => {
-    socket()?.emit('tournament:unregister', { tournamentId: id }, () => {
-      setRegisteredIds((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
+    socketService.unregisterTournament(id, (res) => {
+      if (res?.ok) fetchList();
     });
   };
 
   const handleAction = (action: 'fold' | 'check' | 'call' | 'raise') => {
     if (!activeId) return;
-    const payload: any = { tournamentId: activeId, action };
-    if (action === 'raise') payload.amount = raiseAmount;
-    socket()?.emit('tournament:action', payload, () => {});
+    socketService.tournamentAction(activeId, action, action === 'raise' ? raiseAmount : undefined);
   };
 
   const handleRebuy = () => {
     if (!activeId) return;
-    socket()?.emit('tournament:rebuy', { tournamentId: activeId }, () => {});
+    socketService.tournamentRebuy(activeId, res => {
+      if (res?.ok) fetchState(activeId);
+    });
   };
 
   const onRefresh = () => {
@@ -249,8 +218,8 @@ export default function TournamentScreen() {
 
   // ------ Sub-renders -----------------------------------------------------
   const renderCard = ({ item }: { item: Tournament }) => {
-    const isRegistered = registeredIds.has(item.id);
-    const isFull = item.playersRegistered >= item.maxPlayers;
+    const isRegistered = !!item.myInfo;
+    const isFull = item.registeredPlayers >= item.maxPlayers;
 
     return (
       <Animated.View style={[st.card, shadows.card, { opacity: fadeAnim }]}>
@@ -272,11 +241,16 @@ export default function TournamentScreen() {
           <InfoCell label="Prize Pool" value={formatChips(item.prizePool)} gold />
           <InfoCell
             label="Players"
-            value={`${item.playersRegistered}/${item.maxPlayers}`}
+            value={`${item.registeredPlayers}/${item.maxPlayers}`}
           />
         </View>
 
-        {item.status === 'registering' && (
+        {item.myInfo && !item.myInfo.eliminated && playing(item.status) && (
+          <TouchableOpacity onPress={() => fetchState(item.id)} style={st.actionBtn}>
+            <Text style={st.cardName}>RETURN TO TABLE</Text>
+          </TouchableOpacity>
+        )}
+        {item.status === 'registration' && (
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() =>
@@ -307,13 +281,32 @@ export default function TournamentScreen() {
   };
 
   // ------ In-game view ----------------------------------------------------
-  if (activeId && gameState) {
+  if (detail && detail.currentBlinds) {
+    const seat = table?.seats.find(s => s.userId === detail.myInfo?.userId);
+    const bets = table?.seats.map(s => s.currentBet) ?? [];
+    const toCall = Math.max(0, ...bets) - (seat?.currentBet ?? 0);
+    const maxRaise = (seat?.chips ?? 0) - toCall;
+    const gameState = {
+      ...detail,
+      ...detail.currentBlinds,
+      blindLevel: detail.currentBlinds.level,
+      yourStack: seat?.chips ?? detail.myInfo?.chips ?? 0,
+      pot: (table?.pots.reduce((sum, p) => sum + p.amount, 0) ?? 0) + bets.reduce((a, b) => a + b, 0),
+      communityCards: table?.communityCards.map(cardLabel) ?? [],
+      yourCards: seat?.holeCards?.map(cardLabel) ?? [],
+      isYourTurn: seat && table && table.phase !== 'showdown' && table.activeSeat === seat.seatIndex,
+      canCheck: toCall === 0,
+      currentBet: Math.min(toCall, seat?.chips ?? 0),
+      canRaise: table && maxRaise >= table.minRaise,
+      minRaise: table?.minRaise ?? 0,
+      maxRaise,
+    };
     return (
       <View style={st.container}>
         {/* Header */}
         <View style={st.headerRow}>
           <TouchableOpacity
-            onPress={() => { setActiveId(null); setGameState(null); }}
+            onPress={() => setDetail(null)}
             style={st.backBtn}
           >
             <Text style={st.backBtnText}>‹</Text>
@@ -459,7 +452,7 @@ export default function TournamentScreen() {
         )}
 
         {/* Results modal */}
-        <ResultsModal result={result} onClose={() => { setResult(null); setActiveId(null); setGameState(null); }} />
+        <ResultsModal result={result} onClose={() => setResult(null)} />
       </View>
     );
   }

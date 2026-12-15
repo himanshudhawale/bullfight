@@ -1,7 +1,9 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
-import { authMiddleware, AuthRequest } from '../auth/middleware';
+import { authMiddleware, AuthRequest as BaseAuthRequest } from '../auth/middleware';
 import { ClubService } from '../services/clubService';
+
+type AuthRequest = BaseAuthRequest & { params: Record<string, string> };
 
 const router = Router();
 const clubService = new ClubService();

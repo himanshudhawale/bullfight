@@ -96,9 +96,11 @@ export class PokerTable {
     const idx = this.seats.findIndex(s => s?.userId === userId);
     if (idx < 0) return false;
 
-    if (this.handInProgress && !this.seats[idx]!.folded) {
-      // Mark sitting out — will be folded on their turn
-      this.seats[idx]!.sittingOut = true;
+    const seat = this.seats[idx]!;
+    if (this.handInProgress && this.phase !== 'showdown' && seat.holeCards.length) {
+      // Keep committed chips in the pot and all-in players eligible until settlement.
+      seat.sittingOut = true;
+      if (!seat.folded && !seat.allIn) this._doFold(idx);
       return true;
     }
 
@@ -168,6 +170,13 @@ export class PokerTable {
     const seat = this.seats[seatIdx]!;
     if (seat.folded || seat.allIn) return { ok: false, error: 'Cannot act' };
 
+    // Multiple short all-ins only reopen betting once their combined increase is a full raise.
+    const toCall = this.currentBet - seat.currentBet;
+    const raising = action === 'raise' || (action === 'all_in' && seat.chips > toCall);
+    if (raising && this.actedThisStreet.has(seatIdx) && toCall < this.minRaise) {
+      return { ok: false, error: 'Betting has not reopened' };
+    }
+
     switch (action) {
       case 'fold':
         return this._doFold(seatIdx);
@@ -195,7 +204,15 @@ export class PokerTable {
       return { ok: true };
     }
 
-    this._advanceTurn();
+    if (seatIdx === this.activeSeat) {
+      this._advanceTurn();
+    } else if (this._isBettingRoundComplete()) {
+      this._clearActionTimer();
+      this._collectBets();
+      this._advancePhase();
+    } else {
+      this.onStateChange?.(this);
+    }
     return { ok: true };
   }
 
@@ -565,9 +582,11 @@ export class PokerTable {
   // State serialization
   // =========================================================================
 
-  getState(viewerUserId?: string): PokerTableState {
-    const isShowdown = this.phase === 'showdown';
+  shouldRevealCards(seat: PokerSeat): boolean {
+    return this.phase === 'showdown' && !seat.folded && !!this.winners?.some(w => w.hand);
+  }
 
+  getState(viewerUserId?: string): PokerTableState {
     const seats: PokerSeatClient[] = this.seats.map((seat, idx) => {
       if (!seat) {
         return {
@@ -585,7 +604,7 @@ export class PokerTable {
       }
 
       // Show hole cards only to the owner or at showdown (if not folded)
-      const showCards = seat.userId === viewerUserId || (isShowdown && !seat.folded);
+      const showCards = seat.userId === viewerUserId || this.shouldRevealCards(seat);
 
       return {
         seatIndex: idx,

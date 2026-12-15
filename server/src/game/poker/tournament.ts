@@ -94,6 +94,7 @@ export class Tournament {
   currentBlindLevel: number;
   prizePool: number;
   blindTimer: ReturnType<typeof setTimeout> | null;
+  private nextBlindAt = 0;
   results: { userId: string; displayName: string; place: number; prize: number }[];
 
   // Callbacks
@@ -200,7 +201,7 @@ export class Tournament {
         smallBlind: blind.smallBlind,
         bigBlind: blind.bigBlind,
         minBuyIn: 0,    // tournament — no buy-in at table level
-        maxBuyIn: 0,
+        maxBuyIn: Number.MAX_SAFE_INTEGER, // transfers can exceed the starting stack
         maxSeats: seatsPerTable,
       };
 
@@ -234,10 +235,12 @@ export class Tournament {
 
   // ---- Blind Escalation ----
   private _startBlindTimer(): void {
+    this.nextBlindAt = 0;
     const schedule = this.config.blindSchedule;
     if (this.currentBlindLevel >= schedule.length - 1) return;
 
     const currentLevel = schedule[this.currentBlindLevel];
+    this.nextBlindAt = Date.now() + currentLevel.durationMs;
 
     this.blindTimer = setTimeout(() => {
       this._advanceBlinds();
@@ -262,15 +265,20 @@ export class Tournament {
       table.config.bigBlind = newLevel.bigBlind;
     }
 
+    this._startBlindTimer();
     if (this.onBlindUp) this.onBlindUp(newLevel);
     if (this.onStateChange) this.onStateChange(this);
-
-    // Schedule next blind level
-    this._startBlindTimer();
   }
 
   // ---- Hand Completion / Elimination ----
   private _handleHandComplete(table: PokerTable): void {
+    if (this.tables.get(table.tableId) !== table) return;
+    for (const seat of table.seats) {
+      if (!seat) continue;
+      const player = this.players.get(seat.userId);
+      if (player && !player.eliminated) player.chips = seat.chips;
+    }
+
     // Check for eliminated players (0 chips)
     for (const seat of table.seats) {
       if (!seat || seat.chips > 0) continue;
@@ -304,15 +312,12 @@ export class Tournament {
       return;
     }
 
-    // Check for table balancing (multi-table)
-    if (this.tables.size > 1) {
+    if (this.tables.size > 1 && activePlayers.length <= this.config.seatsPerTable) {
+      this._collapseToFinalTable();
+    } else if (this.tables.size > 1) {
       this._balanceTables();
     }
-
-    // Check if we should collapse to final table
-    if (activePlayers.length <= this.config.seatsPerTable && this.tables.size > 1) {
-      this._collapseToFinalTable();
-    }
+    this.onStateChange?.(this);
   }
 
   private _eliminatePlayer(userId: string): void {
@@ -337,7 +342,6 @@ export class Tournament {
     if (this.onPlayerEliminated) {
       this.onPlayerEliminated(userId, player.finishPlace);
     }
-    if (this.onStateChange) this.onStateChange(this);
   }
 
   // ---- Table Balancing ----
@@ -361,7 +365,7 @@ export class Tournament {
       const toTable = this.tables.get(minEntry[0])!;
 
       // Find a non-active player to move (ideally one not in a hand)
-      const moveable = fromTable.seats.find(s => s && !s.isBot && s.folded);
+      const moveable = fromTable.seats.find(s => s && !s.isBot && s.folded && s.chips > 0);
       if (moveable) {
         const player = this.players.get(moveable.userId!);
         if (player) {
@@ -381,7 +385,21 @@ export class Tournament {
   }
 
   private _collapseToFinalTable(): void {
+    // Park settled stacks while other tables finish distributing their pots.
+    for (const table of this.tables.values()) {
+      if (table.phase !== 'waiting' && table.phase !== 'showdown') continue;
+      for (const seat of table.seats) {
+        if (!seat) continue;
+        const player = this.players.get(seat.userId);
+        if (player && !player.eliminated) {
+          player.chips = seat.chips;
+          player.tableId = null;
+        }
+      }
+      this._retireTable(table);
+    }
     const activePlayers = [...this.players.values()].filter(p => !p.eliminated);
+    if (activePlayers.some(p => p.tableId !== null)) return;
 
     // Keep one table, move all players to it
     const finalTableId = `${this.id}_final`;
@@ -393,7 +411,7 @@ export class Tournament {
       smallBlind: blind.smallBlind,
       bigBlind: blind.bigBlind,
       minBuyIn: 0,
-      maxBuyIn: 0,
+      maxBuyIn: Number.MAX_SAFE_INTEGER,
       maxSeats: Math.max(this.config.seatsPerTable, activePlayers.length),
     };
 
@@ -405,16 +423,7 @@ export class Tournament {
       this._handleHandComplete(finalTable);
     };
 
-    // Stand up all players from old tables and sit at final table
     for (const player of activePlayers) {
-      if (player.tableId) {
-        const oldTable = this.tables.get(player.tableId);
-        if (oldTable) {
-          const seat = oldTable.seats.find(s => s?.userId === player.userId);
-          if (seat) player.chips = seat.chips;
-          oldTable.standUp(player.userId);
-        }
-      }
       finalTable.sitDown(player.userId, player.displayName, player.chips);
       player.tableId = finalTableId;
     }
@@ -423,8 +432,14 @@ export class Tournament {
     this.tables.clear();
     this.tables.set(finalTableId, finalTable);
     this.status = 'final_table';
+  }
 
-    if (this.onStateChange) this.onStateChange(this);
+  private _retireTable(table: PokerTable): void {
+    table.onStateChange = null;
+    table.onHandComplete = null;
+    table.destroy();
+    // A queued auto-deal may still fire after destroy().
+    table.seats.fill(null);
   }
 
   // ---- Finish Tournament ----
@@ -455,9 +470,7 @@ export class Tournament {
 
     // Clean up tables
     for (const [, table] of this.tables) {
-      for (const seat of table.seats) {
-        if (seat) table.standUp(seat.userId!);
-      }
+      this._retireTable(table);
     }
     this.tables.clear();
 
@@ -490,7 +503,8 @@ export class Tournament {
     if (player.tableId) {
       const table = this.tables.get(player.tableId);
       if (table) {
-        table.sitDown(player.userId, player.displayName, player.chips);
+        const index = table.sitDown(player.userId, player.displayName, player.chips);
+        if (index >= 0) table.seats[index]!.chips = player.chips;
       }
     }
 
@@ -509,6 +523,9 @@ export class Tournament {
     currentBlindLevel: number;
     currentBlinds: BlindLevel | null;
     nextBlinds: BlindLevel | null;
+    nextBlindIn: number;
+    averageStack: number;
+    rebuyAvailable: boolean;
     prizePool: number;
     payoutStructure: { place: number; percentage: number }[];
     buyIn: number;
@@ -522,6 +539,7 @@ export class Tournament {
   } {
     const activePlayers = [...this.players.values()].filter(p => !p.eliminated);
     const schedule = this.config.blindSchedule;
+    const myInfo = userId ? this.players.get(userId) ?? null : null;
 
     return {
       id: this.id,
@@ -533,13 +551,17 @@ export class Tournament {
       currentBlindLevel: this.currentBlindLevel,
       currentBlinds: schedule[this.currentBlindLevel] ?? null,
       nextBlinds: schedule[this.currentBlindLevel + 1] ?? null,
+      nextBlindIn: Math.max(0, Math.ceil((this.nextBlindAt - Date.now()) / 1000)),
+      averageStack: Math.floor(activePlayers.reduce((sum, p) => sum + p.chips, 0) / (activePlayers.length || 1)),
+      rebuyAvailable: !!myInfo && !myInfo.eliminated && !myInfo.chips && !myInfo.rebuys &&
+        this.config.rebuyAllowed && this.currentBlindLevel < this.config.rebuyLevels,
       prizePool: this.prizePool,
       payoutStructure: this.config.payoutStructure,
       buyIn: this.config.buyIn,
       entryFee: this.config.entryFee,
       startingChips: this.config.startingChips,
       maxPlayers: this.config.maxPlayers,
-      myInfo: userId ? (this.players.get(userId) ?? null) : null,
+      myInfo,
       topPlayers: [...this.players.values()]
         .sort((a, b) => b.chips - a.chips)
         .slice(0, 20)
@@ -555,6 +577,7 @@ export class Tournament {
       clearTimeout(this.blindTimer);
       this.blindTimer = null;
     }
+    for (const table of this.tables.values()) this._retireTable(table);
     this.tables.clear();
     this.players.clear();
   }

@@ -128,6 +128,9 @@ export class TournamentManager {
     };
 
     tournament.onTournamentEnd = async (results) => {
+      for (const { userId } of results) {
+        if (this.playerTournaments.get(userId) === tournament.id) this.playerTournaments.delete(userId);
+      }
       // Persist results and pay out prizes
       await this._handleTournamentEnd(tournament, results);
 
@@ -149,11 +152,12 @@ export class TournamentManager {
     const userId = socket.userId!;
 
     // ---- List Tournaments ----
-    socket.on('tournament:list', (_: unknown, ack?: (res: unknown) => void) => {
+    socket.on('tournament:list', (payload: unknown, ack?: (res: unknown) => void) => {
+      const respond = typeof payload === 'function' ? payload : ack;
       const list = [...this.tournaments.values()]
         .filter(t => t.status === 'registration' || t.status === 'running' || t.status === 'final_table')
-        .map(t => t.getState());
-      ack?.({ ok: true, tournaments: list });
+        .map(t => t.getState(userId));
+      respond?.({ ok: true, tournaments: list });
     });
 
     // ---- Register for Tournament ----
@@ -244,7 +248,10 @@ export class TournamentManager {
         ack?.({ ok: false, error: 'Tournament not found' });
         return;
       }
-      ack?.({ ok: true, state: tournament.getState(userId) });
+      const state = tournament.getState(userId);
+      if (state.myInfo) socket.join(`tournament:${tournamentId}`);
+      const table = state.myInfo?.tableId && tournament.tables.get(state.myInfo.tableId);
+      ack?.({ ok: true, state, table: table ? table.getState(userId) : null });
     });
 
     // ---- Player Action (in tournament table) ----

@@ -55,6 +55,7 @@ export interface PlayerInfo {
 export interface BetInfo {
   amount: number;
   multiplier: number;
+  returnTenths: number;
 }
 
 export interface PlaceBetResult {
@@ -229,6 +230,7 @@ export class BullfightGame {
   }
 
   startRound(preDealt?: PreDealtInfo): void {
+    this._clearTimers();
     this.roundNumber++;
     this.bets = new Map();
     this.resultA = null;
@@ -501,7 +503,7 @@ export class BullfightGame {
         if (push) {
           payout = betInfo.amount;
         } else if (won) {
-          payout = Math.floor(betInfo.amount * betInfo.multiplier);
+          payout = Math.floor(betInfo.returnTenths / 10);
         }
 
         if (payout > 0) {
@@ -601,17 +603,14 @@ export class BullfightGame {
     if (!this.bets.has(betType)) this.bets.set(betType, new Map());
     const userBets = this.bets.get(betType)!;
     const existing = userBets.get(userId);
-    if (existing) {
-      const totalAmount = existing.amount + amount;
-      const avgMultiplier =
-        (existing.amount * existing.multiplier + amount * multiplier) / totalAmount;
-      userBets.set(userId, {
-        amount: totalAmount,
-        multiplier: Math.round(avgMultiplier * 10) / 10,
-      });
-    } else {
-      userBets.set(userId, { amount, multiplier });
-    }
+    // Quotes have one decimal place. Accumulate in tenths, never from the displayed average.
+    const totalAmount = (existing?.amount ?? 0) + amount;
+    const returnTenths = (existing?.returnTenths ?? 0) + amount * Math.round(multiplier * 10);
+    userBets.set(userId, {
+      amount: totalAmount,
+      multiplier: returnTenths / (10 * totalAmount),
+      returnTenths,
+    });
 
     this.roundTotalBets += amount;
     return { ok: true, betType, amount, multiplier, chipsLeft: this.chipBalances.get(userId) };
@@ -629,11 +628,15 @@ export class BullfightGame {
     this.startRound();
   }
 
+  private _clearTimers(): void {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    if (this.countdownTimer) { clearInterval(this.countdownTimer); this.countdownTimer = null; }
+  }
+
   stop(): void {
     this.running = false;
     this.stage = 'paused';
-    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
-    if (this.countdownTimer) { clearInterval(this.countdownTimer); this.countdownTimer = null; }
+    this._clearTimers();
     this._broadcastFn();
   }
 

@@ -6,6 +6,13 @@ import {
   BETTING_STAGES,
   STAGES,
 } from '../src/game/bullfight';
+import { BullfightManager } from '../src/game/bullfightManager';
+import { getContainer } from '../src/config/cosmos';
+
+jest.mock('../src/config/cosmos', () => ({ getContainer: jest.fn() }));
+jest.mock('../src/routes/game', () => ({ invalidateLeaderboardCache: jest.fn() }));
+jest.mock('../src/services/presence', () => ({}));
+jest.mock('../src/game/bots', () => ({}));
 
 describe('BullfightGame', () => {
   let game: BullfightGame;
@@ -64,12 +71,22 @@ describe('BullfightGame', () => {
       expect(game.community).toHaveLength(0);
     });
 
-    it('increments round number on each new round', () => {
-      game.running = true;
-      game.startRound();
-      expect(game.roundNumber).toBe(1);
-      game.startRound();
-      expect(game.roundNumber).toBe(2);
+    it('replaces both timers when restarting a round and clears them on destroy', () => {
+      jest.useFakeTimers();
+      try {
+        game.start();
+        expect(game.roundNumber).toBe(1);
+        jest.advanceTimersByTime(1000);
+        game.startRound();
+        expect(game.roundNumber).toBe(2);
+        expect(jest.getTimerCount()).toBe(2);
+        jest.advanceTimersByTime(1000);
+        expect(game.countdown).toBe(29);
+        game.destroy();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('calls onRoundStart callback with pre-dealt info', () => {
@@ -122,12 +139,15 @@ describe('BullfightGame', () => {
       }
     });
 
-    it('multipliers are capped at 200', () => {
-      game.start();
-      const state = game.getState();
-      for (const [key, mult] of Object.entries(state.multipliers)) {
-        expect(mult).toBeLessThanOrEqual(200);
-      }
+    it('keeps rare preflop fallbacks and caps extreme calculated odds at 100,000', () => {
+      const odds = game['_computeMultipliers']({
+        handProbs: { 6: 0.000001 },
+        winnerProbs: { a: 0.000001, b: 0.999999 },
+      });
+      expect(odds).toMatchObject({
+        hand_7: 300, hand_8: 1700, hand_9: 15000,
+        hand_6: 100_000, winner_a: 100_000, winner_b: 1.1,
+      });
     });
   });
 
@@ -172,11 +192,34 @@ describe('BullfightGame', () => {
     });
 
     it('accumulates multiple bets with weighted average multiplier', () => {
+      game.currentMultipliers.winner_a = 2;
       game.placeBet('user1', 'winner_a', 1000);
+      game.currentMultipliers.winner_a = 2.1;
       game.placeBet('user1', 'winner_a', 2000);
       const bets = game.bets.get('winner_a')!;
       const userBet = bets.get('user1')!;
       expect(userBet.amount).toBe(3000);
+      expect(userBet.multiplier).toBeCloseTo(6200 / 3000, 10);
+    });
+
+    it('settles repeated wagers at their accepted odds in balances, results and history', () => {
+      for (const multiplier of [2, 2.1]) {
+        game.currentMultipliers.winner_a = multiplier;
+        expect(game.placeBet('user1', 'winner_a', 100)).toMatchObject({ ok: true, multiplier });
+      }
+      game.stop();
+      game.playerA.cards = [{ rank: 'A', suit: 'clubs' }, { rank: 'A', suit: 'hearts' }];
+      game.playerB.cards = [{ rank: 'K', suit: 'clubs' }, { rank: 'K', suit: 'hearts' }];
+      game.community = [
+        { rank: '2', suit: 'clubs' }, { rank: '4', suit: 'hearts' },
+        { rank: '6', suit: 'diamonds' }, { rank: '8', suit: 'spades' }, { rank: '10', suit: 'clubs' },
+      ];
+      game.stage = 'river';
+      game['_resolve']();
+      const expected = { amount: 200, multiplier: 2.05, payout: 410, won: true };
+      expect(game.lastResults!.payouts).toEqual([expect.objectContaining(expected)]);
+      expect(game._betHistory.get('user1')).toEqual([expect.objectContaining(expected)]);
+      expect(game.chipBalances.get('user1')).toBe(100_210);
     });
 
     it('tracks round total bets', () => {
@@ -246,6 +289,31 @@ describe('BullfightGame', () => {
   });
 
   describe('resolution', () => {
+    it('persists net returns per real player, including refunds and mixed results', async () => {
+      const manager = new BullfightManager();
+      manager['io'] = { in: () => ({ fetchSockets: async () => [] }) } as any;
+      const create = jest.fn();
+      (getContainer as jest.Mock).mockReturnValue({
+        items: { create }, item: () => ({ read: async () => ({}) }),
+      });
+      const win = { betType: 'hand_1', amount: 100, payout: 200, multiplier: 2, won: true, push: false };
+      const loss = { ...win, betType: 'hand_2', payout: 0, multiplier: 0, won: false };
+      const result = { name: 'One Pair', rank: 1 };
+      await manager['_handleRoundEnd']('bullfight', game, {
+        roundNumber: 1, winner: 'tie', resultA: result, resultB: result,
+        payouts: [
+          { ...win, userId: 'winner' },
+          { ...loss, userId: 'push', betType: 'winner_a', push: true, payout: 100 },
+          { ...win, userId: 'mixed' }, { ...loss, userId: 'mixed', amount: 150 },
+          { ...win, userId: 'bot:1' },
+        ],
+      });
+      expect(create).toHaveBeenCalledTimes(3);
+      for (const [userId, netWinnings] of Object.entries({ winner: 100, push: 0, mixed: -50 })) {
+        expect(create).toHaveBeenCalledWith(expect.objectContaining({ userId, netWinnings }));
+      }
+    });
+
     it('resolves a round with correct winner and payouts', (done) => {
       game.onRoundEnd = (results) => {
         expect(results.roundNumber).toBe(1);
