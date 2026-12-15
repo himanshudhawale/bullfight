@@ -1,7 +1,11 @@
 import { Card, POKER_TIERS } from '../../shared/types';
 import { PokerTable } from '../src/game/poker/pokerTable';
+import { buyIn, saveChips, seatPlayer } from '../src/game/poker/cashChips';
+import { getContainer } from '../src/config/cosmos';
 import { evaluatePokerHand, comparePokerHands, PokerHandResult } from '../src/game/poker/handRanker';
 import { startPokerGame, pokerAction, getClientState } from '../src/game/poker/gameSession';
+
+jest.mock('../src/config/cosmos', () => ({ getContainer: jest.fn() }));
 
 // Helper to build cards quickly
 function card(rank: string, suit: string): Card {
@@ -19,6 +23,52 @@ describe('PokerTable', () => {
   afterEach(() => {
     table.destroy();
     jest.useRealTimers();
+  });
+
+  test('only net changes to the capped stack affect the account', async () => {
+    const patch = jest.fn();
+    (getContainer as jest.Mock).mockReturnValue({ item: () => ({ patch }) });
+    const index = seatPlayer(table, 'a', 'A', 500_000);
+    const seat = table.seats[index]!;
+    await saveChips(seat);
+    expect(patch).not.toHaveBeenCalled();
+    seat.chips -= 200;
+    await Promise.all([saveChips(seat), saveChips(seat)]);
+    expect(buyIn(table, 'a', 'A', 499_800, 200)).toBe(true);
+    seat.chips += 50;
+    await saveChips(seat);
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(patch).toHaveBeenNthCalledWith(1, [{ op: 'incr', path: '/chips', value: -200 }]);
+    expect(patch).toHaveBeenNthCalledWith(2, [{ op: 'incr', path: '/chips', value: 50 }]);
+  });
+
+  test('a full table can run out the board without exhausting the deck', () => {
+    for (let i = 0; i < 22; i++) expect(table.sitDown(String(i), 'Player', 500)).toBe(i);
+    expect(table.sitDown('extra', 'Extra', 500)).toBe(-1);
+    table.startHand();
+    for (let i = 0; i < 22; i++) {
+      expect(table.doAction(String(table.activeSeat), 'all_in').ok).toBe(true);
+    }
+    expect(table.phase).toBe('showdown');
+    expect(table.communityCards).toHaveLength(5);
+    const cards = [...table.communityCards, ...table.seats.flatMap(s => s!.holeCards)];
+    expect(new Set(cards.map(c => c.rank + c.suit)).size).toBe(49);
+  });
+
+  test('late arrivals wait until the next deal', () => {
+    table.sitDown('a', 'A', 500);
+    table.sitDown('b', 'B', 500);
+    table.startHand();
+    table.sitDown('c', 'C', 500);
+    table.doAction('a', 'call');
+    table.doAction('b', 'check');
+    expect(table.doAction('c', 'call').ok).toBe(false);
+    expect(table.phase).toBe('flop');
+    table.doAction('b', 'fold');
+    jest.advanceTimersToNextTimer();
+    while (table.phase === 'showdown') jest.advanceTimersToNextTimer();
+    expect(table.seats[2]!.holeCards).toHaveLength(2);
+    expect(table.seats[2]!.folded).toBe(false);
   });
 
   test('the big blind gets an option and both players must check the flop', () => {

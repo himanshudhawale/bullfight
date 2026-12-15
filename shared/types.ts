@@ -101,7 +101,7 @@ export interface PokerTierConfig {
 }
 
 export const POKER_TIERS: PokerTierConfig[] = [
-  { tier: TableTier.MONTE_CARLO, name: 'Monte Carlo', smallBlind: 50, bigBlind: 100, minBuyIn: 1_000, maxBuyIn: 5_000, maxSeats: 24 },
+  { tier: TableTier.MONTE_CARLO, name: 'Monte Carlo', smallBlind: 50, bigBlind: 100, minBuyIn: 1_000, maxBuyIn: 5_000, maxSeats: 22 },
   { tier: TableTier.MACAU, name: 'Macau', smallBlind: 500, bigBlind: 1_000, minBuyIn: 10_000, maxBuyIn: 50_000, maxSeats: 18 },
   { tier: TableTier.LAS_VEGAS, name: 'Las Vegas', smallBlind: 5_000, bigBlind: 10_000, minBuyIn: 100_000, maxBuyIn: 500_000, maxSeats: 12 },
   { tier: TableTier.MONACO, name: 'Monaco', smallBlind: 50_000, bigBlind: 100_000, minBuyIn: 1_000_000, maxBuyIn: 5_000_000, maxSeats: 6 },

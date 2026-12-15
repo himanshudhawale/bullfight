@@ -1,5 +1,6 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { PokerTable } from './pokerTable';
+import { buyIn, saveChips, seatPlayer } from './cashChips';
 import { POKER_TIERS, TableTier, type PokerTierConfig, type PokerTableSummary, type PokerSeat } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
 import { botDecision } from './botAI';
@@ -93,7 +94,7 @@ export class PokerManager {
       }
 
       // Auto-sit at an open seat
-      const seatIdx = table.sitDown(userId, await this._getDisplayName(userId), chips);
+      const seatIdx = seatPlayer(table, userId, await this._getDisplayName(userId), chips);
       if (seatIdx < 0) {
         // Table full — spectate
         socket.emit('poker:table_state', table.getState(userId));
@@ -111,7 +112,7 @@ export class PokerManager {
       const seat = table.seats.find(s => s?.userId === userId);
       if (seat) {
         // Save remaining chips back to user account
-        this._saveUserChips(userId, seat.chips).catch(() => {});
+        void saveChips(seat);
       }
 
       table.standUp(userId);
@@ -156,16 +157,9 @@ export class PokerManager {
           return;
         }
 
-        // Deduct from account
-        resource.chips -= amount;
-        await container.item(userId, userId).replace(resource);
-
-        // Add to table seat (or sit down)
-        const existingSeat = table.seats.find(s => s?.userId === userId);
-        if (existingSeat) {
-          existingSeat.chips += amount;
-        } else {
-          table.sitDown(userId, resource.displayName || 'Player', amount);
+        if (!buyIn(table, userId, resource.displayName || 'Player', resource.chips, amount)) {
+          socket.emit('error', { message: 'Buy-in failed' });
+          return;
         }
 
         this._broadcastTableState(table);
@@ -204,7 +198,7 @@ export class PokerManager {
         if (table) {
           const seat = table.seats.find(s => s?.userId === userId);
           if (seat) {
-            this._saveUserChips(userId, seat.chips).catch(() => {});
+            void saveChips(seat);
             table.standUp(userId);
             this._broadcastTableState(table);
           }
@@ -240,7 +234,7 @@ export class PokerManager {
     // Persist chip balances for human players
     for (const seat of table.seats) {
       if (!seat || seat.isBot) continue;
-      await this._saveUserChips(seat.userId!, seat.chips).catch(() => {});
+      await saveChips(seat);
     }
 
     // Broadcast hand result
@@ -334,20 +328,6 @@ export class PokerManager {
       return resource?.chips ?? 0;
     } catch {
       return 0;
-    }
-  }
-
-  private async _saveUserChips(userId: string, tableChips: number): Promise<void> {
-    if (userId.startsWith('bot:')) return;
-    try {
-      const container = getContainer('users');
-      const { resource } = await container.item(userId, userId).read();
-      if (resource) {
-        resource.chips = tableChips;
-        await container.item(userId, userId).replace(resource);
-      }
-    } catch {
-      // Non-critical
     }
   }
 
