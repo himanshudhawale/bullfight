@@ -1,14 +1,39 @@
 import type { PokerSeat } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
 import type { PokerTable } from './pokerTable';
+import { randomUUID } from 'crypto';
 
 // The account includes the stack. Only poker gains and losses change its balance.
 const settled = new WeakMap<PokerSeat, number>();
+const active = new Map<string, PokerSeat>();
+const pending = new WeakMap<PokerSeat, Promise<void>>();
+
+function release(seat: PokerSeat): void {
+  const id = seat.userId;
+  if (!id || active.get(id) !== seat) return;
+  if (!pending.has(seat) && settled.get(seat) === seat.chips) {
+    active.delete(id);
+    return;
+  }
+  void saveChips(seat).then(() => {
+    if (active.get(id) === seat) active.delete(id);
+  });
+}
+
+export function seatedElsewhere(table: PokerTable, id: string): boolean {
+  const seat = active.get(id);
+  return !!seat && !table.seats.includes(seat);
+}
 
 export function seatPlayer(table: PokerTable, userId: string, name: string, chips: number): number {
+  if (seatedElsewhere(table, userId)) return -1;
   const index = table.sitDown(userId, name, chips);
   const seat = table.seats[index];
-  if (seat && !settled.has(seat)) settled.set(seat, seat.chips);
+  if (seat && !settled.has(seat)) {
+    table.onSeatRemoved = release;
+    active.set(userId, seat);
+    settled.set(seat, seat.chips);
+  }
   return index;
 }
 
@@ -26,18 +51,39 @@ export function buyIn(table: PokerTable, userId: string, name: string, balance: 
   return true;
 }
 
-export async function saveChips(seat: PokerSeat): Promise<void> {
+export function saveChips(seat: PokerSeat): Promise<void> {
+  const userId = seat.userId;
   const previous = settled.get(seat);
-  if (!seat.userId || previous === undefined || previous === seat.chips) return;
+  const prior = pending.get(seat) ?? Promise.resolve();
+  if (!userId || previous === undefined || previous === seat.chips) return prior;
   const delta = seat.chips - previous;
-  // Hand completion and disconnect can overlap.
   settled.set(seat, seat.chips);
-  try {
-    await getContainer('users').item(seat.userId, seat.userId).patch([
-      { op: 'incr', path: '/chips', value: delta },
-    ]);
-  } catch (error) {
-    settled.set(seat, settled.get(seat)! - delta);
-    console.error('Failed to settle poker chips', error);
+  const write = prior.then(() => persistDelta(userId, delta));
+  pending.set(seat, write);
+  return write.finally(() => {
+    if (pending.get(seat) === write) pending.delete(seat);
+  });
+}
+
+async function persistDelta(userId: string, delta: number): Promise<void> {
+  // Serialize each stack's writes so a lost acknowledgement can safely be retried.
+  const id = randomUUID();
+  let delay = 1000;
+  while (true) {
+    try {
+      await getContainer('users').item(userId, userId).patch({
+        condition: `FROM c WHERE NOT IS_DEFINED(c.lastPokerWrite) OR c.lastPokerWrite != "${id}"`,
+        operations: [
+          { op: 'incr', path: '/chips', value: delta },
+          { op: 'set', path: '/lastPokerWrite', value: id },
+        ],
+      });
+      return;
+    } catch (error) {
+      if ((error as { code?: number }).code === 412) return;
+      console.error('Retrying poker settlement', error);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 30000);
+    }
   }
 }

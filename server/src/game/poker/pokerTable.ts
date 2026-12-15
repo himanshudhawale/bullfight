@@ -35,10 +35,14 @@ export class PokerTable {
   private actionTimer: ReturnType<typeof setInterval> | null = null;
   private showdownTimer: ReturnType<typeof setTimeout> | null = null;
   private handInProgress = false;
+  private dealTimer: ReturnType<typeof setTimeout> | null = null;
+  private destroyed = false;
+  private collected = new Map<PokerSeat, number>();
   private actedThisStreet = new Set<number>();
 
   // Callbacks
   onStateChange: ((table: PokerTable) => void) | null = null;
+  onSeatRemoved: ((seat: PokerSeat) => void) | null = null;
   onHandComplete: ((table: PokerTable, winners: { seatIndex: number; amount: number; hand?: string }[]) => void) | null = null;
 
   constructor(tableId: string, config: PokerTierConfig) {
@@ -53,9 +57,12 @@ export class PokerTable {
   // =========================================================================
 
   sitDown(userId: string, displayName: string, chips: number, preferredSeat?: number, isBot = false): number {
-    // Already seated?
+    if (this.destroyed) return -1;
     const existing = this.seats.findIndex(s => s?.userId === userId);
-    if (existing >= 0) return existing;
+    if (existing >= 0) {
+      this.seats[existing]!.sittingOut = false;
+      return existing;
+    }
 
     // Validate buy-in
     if (chips < this.config.minBuyIn) return -1;
@@ -85,8 +92,8 @@ export class PokerTable {
     };
 
     // Auto-start if enough players and not in a hand
-    if (!this.handInProgress && this._activePlayers().length >= MIN_PLAYERS_TO_START) {
-      setTimeout(() => this.startHand(), 1000);
+    if (!this.dealTimer && !this.handInProgress && this._activePlayers().length >= MIN_PLAYERS_TO_START) {
+      this.dealTimer = setTimeout(() => this.startHand(), 1000);
     }
 
     return seatIdx;
@@ -105,6 +112,7 @@ export class PokerTable {
     }
 
     this.seats[idx] = null;
+    this.onSeatRemoved?.(seat);
     return true;
   }
 
@@ -117,10 +125,14 @@ export class PokerTable {
   // =========================================================================
 
   startHand(): void {
+    if (this.destroyed) return;
+    if (this.dealTimer) clearTimeout(this.dealTimer);
+    this.dealTimer = null;
     const activePlayers = this._activePlayers();
     if (activePlayers.length < MIN_PLAYERS_TO_START || this.handInProgress) return;
 
     this.handInProgress = true;
+    this.collected.clear();
     this.handNumber++;
     this.phase = 'preflop';
     this.communityCards = [];
@@ -479,7 +491,10 @@ export class PokerTable {
 
     // Reset bets
     for (const seat of this.seats) {
-      if (seat) seat.totalBetThisRound = 0;
+      if (seat && seat.totalBetThisRound > 0) {
+        this.collected.set(seat, (this.collected.get(seat) ?? 0) + seat.totalBetThisRound);
+        seat.totalBetThisRound = 0;
+      }
     }
   }
 
@@ -537,6 +552,7 @@ export class PokerTable {
 
     this.onStateChange?.(this);
     this.onHandComplete?.(this, this.winners);
+    if (this.destroyed) return;
 
     // Schedule next hand
     this.showdownTimer = setTimeout(() => {
@@ -565,6 +581,7 @@ export class PokerTable {
     this.winners = [{ seatIndex: winner.seatIndex, amount: totalWon }];
     this.onStateChange?.(this);
     this.onHandComplete?.(this, this.winners);
+    if (this.destroyed) return;
 
     this.showdownTimer = setTimeout(() => {
       this._cleanupHand();
@@ -715,6 +732,7 @@ export class PokerTable {
       const seat = this.seats[i];
       if (seat && (seat.chips <= 0 || seat.sittingOut)) {
         this.seats[i] = null;
+        this.onSeatRemoved?.(seat);
       }
     }
 
@@ -729,6 +747,19 @@ export class PokerTable {
   }
 
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    if (this.dealTimer) clearTimeout(this.dealTimer);
+    this.dealTimer = null;
+    for (const seat of this.seats) {
+      if (!seat) continue;
+      if (this.handInProgress && this.phase !== 'showdown') {
+        seat.chips += (this.collected.get(seat) ?? 0) + seat.totalBetThisRound;
+      }
+      this.onSeatRemoved?.(seat);
+    }
+    this.phase = 'waiting';
+    this.activeSeat = -1;
     this._clearActionTimer();
     if (this.showdownTimer) {
       clearTimeout(this.showdownTimer);
