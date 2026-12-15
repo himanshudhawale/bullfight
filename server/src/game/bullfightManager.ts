@@ -561,7 +561,7 @@ export class BullfightManager {
         if (p.userId.startsWith('bot:')) continue;
         const prev = netByUser.get(p.userId) ?? 0;
         // net = payout received minus amount wagered
-        netByUser.set(p.userId, prev + (p.won ? p.payout : -p.amount));
+        netByUser.set(p.userId, prev + (p.payout - p.amount));
       }
       const dataContainer = getContainer('data');
       const now = new Date().toISOString();

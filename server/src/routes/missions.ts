@@ -35,7 +35,7 @@ router.get('/achievements', async (req: AuthRequest, res: Response) => {
 });
 
 // POST /missions/:id/claim — claim completed mission reward
-router.post('/missions/:id/claim', async (req: AuthRequest, res: Response) => {
+router.post('/missions/:id/claim', async (req: AuthRequest & { params: { id: string } }, res: Response) => {
   try {
     const userId = req.userId!;
     const missionId = req.params.id;

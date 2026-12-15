@@ -4,19 +4,16 @@ import { v4 as uuidv4 } from 'uuid';
 import { OAuth2Client } from 'google-auth-library';
 import { config } from '../config';
 import { getContainer } from '../config/cosmos';
-import {
-  User,
-  AuthTokens,
-  AuthProvider,
-  VipLevel,
-} from '../../../shared/types';
+import { VipLevel } from '../../../shared/types';
 import { SIGNUP_BONUS_CHIPS } from '../../../shared/constants';
 
 const googleClient = new OAuth2Client(config.google.clientId);
 
 // ---- Token Generation ----
 
-function generateTokens(userId: string): AuthTokens {
+type AuthTokens = ReturnType<typeof generateTokens>;
+
+function generateTokens(userId: string) {
   const accessToken = jwt.sign({ sub: userId }, config.jwt.secret, {
     expiresIn: 900, // 15 minutes
   });
@@ -43,11 +40,14 @@ async function storeRefreshToken(userId: string, refreshToken: string): Promise<
 
 // ---- Signup (Email/Password) ----
 
+type AuthProvider = 'email' | 'google' | 'apple';
+type User = Awaited<ReturnType<typeof signup>>['user'];
+
 export async function signup(
   email: string,
   password: string,
   displayName: string
-): Promise<{ user: User; tokens: AuthTokens }> {
+) {
   const container = getContainer('users');
 
   // Check if email already exists
@@ -62,12 +62,12 @@ export async function signup(
   const hashedPassword = await bcrypt.hash(password, 12);
   const userId = uuidv4();
 
-  const user: User & { passwordHash: string } = {
+  const user = {
     id: userId,
     email,
     displayName,
     passwordHash: hashedPassword,
-    authProviders: ['email'],
+    authProviders: ['email'] as AuthProvider[],
     chips: SIGNUP_BONUS_CHIPS,
     vipLevel: VipLevel.BRONZE,
     vipXp: 0,
@@ -86,7 +86,7 @@ export async function signup(
   await storeRefreshToken(userId, tokens.refreshToken);
 
   const { passwordHash: _, ...safeUser } = user;
-  return { user: safeUser as User, tokens };
+  return { user: safeUser, tokens };
 }
 
 // ---- Login (Email/Password) ----

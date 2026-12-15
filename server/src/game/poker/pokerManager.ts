@@ -246,7 +246,7 @@ export class PokerManager {
         seats: table.seats.map(s => s ? {
           seatIndex: s.seatIndex,
           displayName: s.displayName,
-          holeCards: s.folded ? [] : s.holeCards,
+          holeCards: table.shouldRevealCards(s) ? s.holeCards : [],
           chips: s.chips,
         } : null),
       });

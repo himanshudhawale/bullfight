@@ -126,7 +126,10 @@ class SocketService {
 
   // ---- Tournaments ----
   listTournaments(cb?: (res: any) => void): void {
-    this.socket?.emit('tournament:list', {}, cb);
+    if (!this.socket) return cb?.({ ok: false });
+    this.socket.timeout(8000).emit('tournament:list', {}, (err: Error | null, res: unknown) => {
+      cb?.(err ? { ok: false } : res);
+    });
   }
 
   registerTournament(tournamentId: string, cb?: (res: any) => void): void {

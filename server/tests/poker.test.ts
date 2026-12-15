@@ -25,6 +25,64 @@ describe('PokerTable', () => {
     jest.useRealTimers();
   });
 
+  test('a folded blind remains in the pot after leaving', () => {
+    for (const id of ['a', 'b', 'c']) table.sitDown(id, id, 1000);
+    table.startHand();
+    table.doAction('a', 'call');
+    table.doAction('b', 'fold');
+    table.standUp('b');
+    table.doAction('c', 'check');
+    expect(table.pots.reduce((sum, pot) => sum + pot.amount, 0)).toBe(250);
+  });
+
+  test('leaving folds the active seat without revealing an uncontested winner', () => {
+    table.sitDown('a', 'A', 500);
+    table.sitDown('b', 'B', 500);
+    table.startHand();
+    table.standUp('a');
+    expect(table.doAction('a', 'call').ok).toBe(false);
+    expect(table.winners).toEqual([{ seatIndex: 1, amount: 150 }]);
+    expect(table.getState('a').seats[1].holeCards).toEqual([]);
+    expect(table.getState('b').seats[1].holeCards).toHaveLength(2);
+  });
+
+  test('leaving out of turn does not skip the current player or fold an all-in', () => {
+    for (const id of ['a', 'b', 'c']) table.sitDown(id, id, 500);
+    table.startHand();
+    table.standUp('b');
+    expect(table.doAction('a', 'all_in').ok).toBe(true);
+    table.standUp('a');
+    table.doAction('c', 'call');
+    expect(table.getState('c').seats[0].holeCards).toHaveLength(2);
+    expect(table.pots.some(p => p.eligible.includes('a'))).toBe(true);
+  });
+
+  test('a short all-in permits a call but not another raise', () => {
+    table.sitDown('a', 'A', 1000);
+    table.sitDown('b', 'B', 250);
+    table.sitDown('c', 'C', 1000);
+    table.startHand();
+    table.doAction('a', 'raise', 100);
+    table.doAction('b', 'all_in');
+    table.doAction('c', 'call');
+    expect(table.doAction('a', 'raise', 100).ok).toBe(false);
+    expect(table.doAction('a', 'all_in').ok).toBe(false);
+    expect(table.doAction('a', 'call').ok).toBe(true);
+  });
+
+  test('cumulative short raises can reopen betting', () => {
+    table.sitDown('a', 'A', 250);
+    table.sitDown('b', 'B', 300);
+    table.sitDown('c', 'C', 1000);
+    table.sitDown('d', 'D', 1000);
+    table.startHand();
+    table.doAction('d', 'raise', 100);
+    table.doAction('a', 'all_in');
+    table.doAction('b', 'all_in');
+    table.doAction('c', 'call');
+    expect(table.doAction('d', 'raise', 100).ok).toBe(true);
+  });
+
   test('only net changes to the capped stack affect the account', async () => {
     const patch = jest.fn();
     (getContainer as jest.Mock).mockReturnValue({ item: () => ({ patch }) });

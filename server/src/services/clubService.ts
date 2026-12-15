@@ -1,3 +1,4 @@
+import type { FeedOptions } from '@azure/cosmos';
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { v4 as uuidv4 } from 'uuid';
 import { getContainer } from '../config/cosmos';
@@ -141,7 +142,7 @@ export class ClubService {
     }
 
     const { resources } = await dataContainer.items
-      .query({ query, parameters }, { enableCrossPartitionQuery: true })
+      .query({ query, parameters }, { enableCrossPartitionQuery: true } as FeedOptions)
       .fetchAll();
 
     return resources.map((c: any) => ({ ...c, level: getClubLevel(c.totalDonations) }));
