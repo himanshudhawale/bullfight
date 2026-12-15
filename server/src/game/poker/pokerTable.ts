@@ -43,8 +43,9 @@ export class PokerTable {
 
   constructor(tableId: string, config: PokerTierConfig) {
     this.tableId = tableId;
-    this.config = config;
-    this.seats = new Array(config.maxSeats).fill(null);
+    // Reserve five community cards and three burns from the 52-card deck.
+    this.config = { ...config, maxSeats: Math.min(config.maxSeats, 22) };
+    this.seats = new Array(this.config.maxSeats).fill(null);
   }
 
   // =========================================================================
@@ -77,7 +78,7 @@ export class PokerTable {
       holeCards: [],
       currentBet: 0,
       totalBetThisRound: 0,
-      folded: false,
+      folded: this.handInProgress,
       allIn: false,
       isBot,
       sittingOut: false,
@@ -378,8 +379,7 @@ export class PokerTable {
 
   private _dealRemainingBoard(): void {
     while (this.communityCards.length < 5) {
-      this.deckIdx++; // burn
-      this.communityCards.push(this._drawCard());
+      this._dealCommunity(this.communityCards.length === 0 ? 3 : 1);
     }
   }
 

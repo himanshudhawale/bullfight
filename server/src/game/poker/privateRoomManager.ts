@@ -2,6 +2,7 @@
 
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { PokerTable } from './pokerTable';
+import { buyIn, saveChips, seatPlayer } from './cashChips';
 import { PokerTierConfig, TableTier, PokerTableSummary } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
 import { botDecision } from './botAI';
@@ -205,7 +206,7 @@ export class PrivateRoomManager {
       }
 
       const displayName = await this._getDisplayName(userId);
-      const seatIdx = room.table.sitDown(userId, displayName, Math.min(chips, room.config.maxBuyIn));
+      const seatIdx = seatPlayer(room.table, userId, displayName, chips);
 
       if (seatIdx < 0) {
         ack?.({ ok: true, spectating: true }); // table full
@@ -225,7 +226,7 @@ export class PrivateRoomManager {
 
       const seat = room.table.seats.find(s => s?.userId === userId);
       if (seat) {
-        this._saveUserChips(userId, seat.chips).catch(() => {});
+        void saveChips(seat);
         room.table.standUp(userId);
       }
 
@@ -271,15 +272,9 @@ export class PrivateRoomManager {
           return;
         }
 
-        resource.chips -= amount;
-        await container.item(userId, userId).replace(resource);
-
-        const existingSeat = room.table.seats.find(s => s?.userId === userId);
-        if (existingSeat) {
-          existingSeat.chips += amount;
-        } else {
-          const displayName = await this._getDisplayName(userId);
-          room.table.sitDown(userId, displayName, amount);
+        if (!buyIn(room.table, userId, resource.displayName || 'Player', resource.chips, amount)) {
+          socket.emit('error', { message: 'Buy-in failed' });
+          return;
         }
 
         this._broadcastTableState(room.table);
@@ -368,7 +363,7 @@ export class PrivateRoomManager {
         if (room) {
           const seat = room.table.seats.find(s => s?.userId === userId);
           if (seat) {
-            this._saveUserChips(userId, seat.chips).catch(() => {});
+            void saveChips(seat);
             room.table.standUp(userId);
             this._broadcastTableState(room.table);
           }
@@ -411,7 +406,7 @@ export class PrivateRoomManager {
   private async _handleHandComplete(table: PokerTable, winners: { seatIndex: number; amount: number; hand?: string }[]): Promise<void> {
     for (const seat of table.seats) {
       if (!seat || seat.isBot) continue;
-      await this._saveUserChips(seat.userId!, seat.chips).catch(() => {});
+      await saveChips(seat);
     }
     if (this.io) {
       this.io.in(`private_poker:${table.tableId}`).emit('poker:hand_result', {
@@ -451,7 +446,7 @@ export class PrivateRoomManager {
     // Save chips for all seated players
     for (const seat of room.table.seats) {
       if (!seat || seat.isBot) continue;
-      await this._saveUserChips(seat.userId!, seat.chips).catch(() => {});
+      await saveChips(seat);
     }
 
     // Notify all clients in the room
@@ -519,18 +514,6 @@ export class PrivateRoomManager {
       const { resource } = await container.item(userId, userId).read();
       return resource?.chips ?? 0;
     } catch { return 0; }
-  }
-
-  private async _saveUserChips(userId: string, chips: number): Promise<void> {
-    if (userId.startsWith('bot:')) return;
-    try {
-      const container = getContainer('users');
-      const { resource } = await container.item(userId, userId).read();
-      if (resource) {
-        resource.chips = chips;
-        await container.item(userId, userId).replace(resource);
-      }
-    } catch { /* non-critical */ }
   }
 
   private async _getDisplayName(userId: string): Promise<string> {
