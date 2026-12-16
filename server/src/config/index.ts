@@ -12,6 +12,10 @@ function validateProductionConfig(): void {
   const refreshSecret = process.env.JWT_REFRESH_SECRET || DEFAULT_REFRESH_SECRET;
 
   if (isProduction) {
+    if (jwtSecret.length < 32 || refreshSecret.length < 32 || jwtSecret === refreshSecret) {
+      console.error('FATAL: Production JWT secrets must be distinct and at least 32 characters each.');
+      process.exit(1);
+    }
     if (!jwtSecret || jwtSecret === DEFAULT_JWT_SECRET || jwtSecret.startsWith('dev-')) {
       console.error('FATAL: JWT_SECRET is missing or using a dev/default value in production.');
       process.exit(1);
@@ -60,12 +64,18 @@ export const config = {
 
   google: {
     clientId: process.env.GOOGLE_CLIENT_ID || '',
+    clientIds: (process.env.GOOGLE_CLIENT_IDS || process.env.GOOGLE_CLIENT_ID || '')
+      .split(',').map(value => value.trim()).filter(Boolean),
   },
 
   apple: {
-    clientId: process.env.APPLE_CLIENT_ID || 'com.bullfight.app',
+    clientId: process.env.APPLE_CLIENT_ID || 'com.bullfight.game',
     teamId: process.env.APPLE_TEAM_ID || '',
     keyId: process.env.APPLE_KEY_ID || '',
     privateKeyPath: process.env.APPLE_PRIVATE_KEY_PATH || './keys/apple-auth-key.p8',
+  },
+  facebook: {
+    appId: process.env.FACEBOOK_APP_ID || '',
+    appSecret: process.env.FACEBOOK_APP_SECRET || '',
   },
 };

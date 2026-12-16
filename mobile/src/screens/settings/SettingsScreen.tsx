@@ -9,6 +9,7 @@ import {
   Animated,
   Platform,
   Alert,
+  Switch,
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { colors, shadows, wp, hp, fs, borderRadius, glassStyle } from '../../theme';
@@ -16,40 +17,15 @@ import { useAuthStore } from '../../stores/authStore';
 import { api } from '../../services/api';
 import GradientButton from '../../components/GradientButton';
 import PremiumIcon from '../../components/PremiumIcon';
+import { usePreferencesStore } from '../../stores/preferencesStore';
 
 // ─── Custom Toggle ───
-function GoldToggle({ value, onToggle }: { value: boolean; onToggle: () => void }) {
-  const anim = useRef(new Animated.Value(value ? 1 : 0)).current;
-
-  useEffect(() => {
-    Animated.timing(anim, {
-      toValue: value ? 1 : 0,
-      duration: 220,
-      useNativeDriver: false,
-    }).start();
-  }, [value, anim]);
-
-  const trackBg = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['rgba(255,255,255,0.08)', 'rgba(212,175,55,0.35)'],
-  });
-
-  const thumbLeft = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [2, wp(20)],
-  });
-
-  const thumbColor = anim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [colors.textMuted, colors.primary],
-  });
-
+function GoldToggle({ value, onToggle, label }: { value: boolean; onToggle: () => void; label: string }) {
   return (
-    <TouchableOpacity activeOpacity={0.8} onPress={onToggle}>
-      <Animated.View style={[s.toggleTrack, { backgroundColor: trackBg }]}>
-        <Animated.View style={[s.toggleThumb, { left: thumbLeft, backgroundColor: thumbColor }]} />
-      </Animated.View>
-    </TouchableOpacity>
+    <View style={{ minHeight: 44, minWidth: 48, justifyContent: 'center', alignItems: 'center' }}>
+      <Switch accessibilityLabel={label} value={value} onValueChange={onToggle}
+        trackColor={{ false: '#596579', true: '#8C763A' }} thumbColor={value ? '#ECD49B' : '#CDD5E1'} />
+    </View>
   );
 }
 
@@ -63,10 +39,16 @@ export default function SettingsScreen() {
   const [statusText, setStatusText] = useState(user?.statusText ?? '');
   const [saving, setSaving] = useState(false);
 
-  // Preferences (visual only — local state)
-  const [soundEffects, setSoundEffects] = useState(true);
-  const [music, setMusic] = useState(true);
-  const [notifications, setNotifications] = useState(true);
+  const { soundEffects, music, notifications, setAudio, setReminders } = usePreferencesStore();
+  const [preferenceError, setPreferenceError] = useState('');
+  const [preferenceBusy, setPreferenceBusy] = useState(false);
+  const updatePreference = async (action: () => Promise<void>) => {
+    if (preferenceBusy) return;
+    setPreferenceBusy(true); setPreferenceError('');
+    try { await action(); }
+    catch (error: any) { setPreferenceError(error.message || 'Could not save your preference. Please try again.'); }
+    finally { setPreferenceBusy(false); }
+  };
 
   // Fade-in animation
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -153,7 +135,8 @@ export default function SettingsScreen() {
                 <PremiumIcon name="sound" size={14} />
                 <Text style={s.prefLabel}>Sound Effects</Text>
               </View>
-              <GoldToggle value={soundEffects} onToggle={() => setSoundEffects((v) => !v)} />
+              <GoldToggle label="Sound effects" value={soundEffects}
+                onToggle={() => { void updatePreference(() => setAudio('soundEffects', !soundEffects)); }} />
             </View>
             <View style={s.divider} />
             <View style={s.prefRow}>
@@ -161,16 +144,23 @@ export default function SettingsScreen() {
                 <PremiumIcon name="music" size={14} />
                 <Text style={s.prefLabel}>Music</Text>
               </View>
-              <GoldToggle value={music} onToggle={() => setMusic((v) => !v)} />
+              <GoldToggle label="Music" value={music}
+                onToggle={() => { void updatePreference(() => setAudio('music', !music)); }} />
             </View>
             <View style={s.divider} />
             <View style={s.prefRow}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <PremiumIcon name="bell" size={14} />
-                <Text style={s.prefLabel}>Notifications</Text>
+                <Text style={s.prefLabel}>Daily reminders</Text>
               </View>
-              <GoldToggle value={notifications} onToggle={() => setNotifications((v) => !v)} />
+              <GoldToggle label="Daily reminders" value={notifications}
+                onToggle={() => { void updatePreference(() => setReminders(!notifications)); }} />
             </View>
+            <Text style={{ color: colors.textSecondary, lineHeight: 21, marginTop: 10 }}>
+              Quiet daily reward reminders at 6 PM on your device. Mobile app only; off until you opt in.
+            </Text>
+            {!!preferenceError && <Text accessibilityRole="alert"
+              style={{ color: '#FFB5AE', lineHeight: 21, marginTop: 10 }}>{preferenceError}</Text>}
           </View>
 
           {/* ═══ ACCOUNT SECTION ═══ */}

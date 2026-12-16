@@ -9,12 +9,14 @@ import {
   Easing,
   StatusBar,
   Dimensions,
+  useWindowDimensions,
   Image,
 } from 'react-native';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { LinearGradient } from 'expo-linear-gradient';
 import { socketService } from '../../services/socket';
+import { useAuthStore } from '../../stores/authStore';
 import PlayingCard from '../../components/PlayingCard';
 import type { Card, PokerTableState, PokerSeatClient, PokerPot, PokerAction } from '../../../../shared/types';
 import { POKER_QUICK_MESSAGES } from '../../../../shared/constants';
@@ -54,26 +56,6 @@ function generateSeatPositions(count: number): { top: number; left: number }[] {
     seats.push({ top: Math.round(top * 10) / 10, left: Math.round(left * 10) / 10 });
   }
   return seats;
-}
-
-// Pre-compute for 6–9 players; 8 is the default
-const SEAT_LAYOUTS: Record<number, { top: number; left: number }[]> = {
-  6: generateSeatPositions(6),
-  7: generateSeatPositions(7),
-  8: generateSeatPositions(8),
-  9: generateSeatPositions(9),
-};
-
-// Bet pill offset: push toward table center from each seat position
-function getBetOffset(seatPos: { top: number; left: number }): { top: number; left: number } {
-  const dx = SEAT_CENTER.x - seatPos.left;
-  const dy = SEAT_CENTER.y - seatPos.top;
-  const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-  const scale = 22 / dist;
-  return {
-    top: Math.round(dy * scale),
-    left: Math.round(dx * scale),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -292,7 +274,6 @@ function AvatarCircle({
 
 function SeatView({
   seat,
-  seatPosition,
   isDealer,
   isSmallBlind,
   isBigBlind,
@@ -303,7 +284,6 @@ function SeatView({
   countdown,
 }: {
   seat: PokerSeatClient;
-  seatPosition: { top: number; left: number };
   isDealer: boolean;
   isSmallBlind: boolean;
   isBigBlind: boolean;
@@ -351,8 +331,6 @@ function SeatView({
       </View>
     );
   }
-
-  const betOffset = getBetOffset(seatPosition);
 
   return (
     <Animated.View
@@ -425,12 +403,7 @@ function SeatView({
 
       {/* Current bet pill + chip-to-pot animation */}
       {seat.currentBet > 0 && (
-        <View
-          style={[
-            st.seatBet,
-            { top: betOffset.top, marginLeft: betOffset.left },
-          ]}
-        >
+        <View style={st.seatBet}>
           <ChipToPotAnim visible={seat.currentBet > 0} />
           <Image source={ASSETS.chipIcon} style={st.betChipIcon} />
           <Text style={st.seatBetText}>{formatChips(seat.currentBet)}</Text>
@@ -608,10 +581,14 @@ export default function PokerScreen() {
   const navigation = useNavigation();
   const route = useRoute<RouteProp<PokerRouteParams, 'Poker'>>();
   const tableId = route.params.tableId;
+  const { width, height } = useWindowDimensions();
+  const portrait = height > width;
+  const compact = height < 500;
+  const [tableHeight, setTableHeight] = useState(0);
 
   const [state, setState] = useState<PokerTableState | null>(null);
   const [connected, setConnected] = useState(false);
-  const [userId, setUserId] = useState<string>('');
+  const userId = useAuthStore(state => state.user?.id ?? '');
   const [chatBubbles, setChatBubbles] = useState<ChatBubble[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   const chatKeyRef = useRef(0);
@@ -627,22 +604,21 @@ export default function PokerScreen() {
   useEffect(() => {
     let mounted = true;
 
-    const socket = socketService.getSocket();
-    if (!socket) return;
-
-    setUserId((socket as any).userId || '');
-
     const onTableState = (s: PokerTableState) => {
-      if (!mounted) return;
+      if (!mounted || s.tableId !== tableId) return;
       setState(s);
     };
 
-    const onConnect = () => mounted && setConnected(true);
+    const onConnect = () => {
+      if (!mounted) return;
+      setConnected(true);
+      socketService.getSocket()?.emit('poker:join_table', { tableId });
+    };
     const onDisconnect = () => mounted && setConnected(false);
 
-    socket.on('poker:table_state', onTableState);
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
+    socketService.on('poker:table_state', onTableState);
+    socketService.on('connect', onConnect);
+    socketService.on('disconnect', onDisconnect);
 
     // Chat listener
     const onChat = (msg: { seatIndex: number; text: string }) => {
@@ -653,23 +629,20 @@ export default function PokerScreen() {
         setChatBubbles(prev => prev.filter(b => b.key !== key));
       }, 4000);
     };
-    socket.on('poker:chat', onChat);
+    socketService.on('poker:chat', onChat);
 
     // Join the table
-    socket.emit('poker:join_table', { tableId });
-    setConnected(socket.connected);
-
-    // Try to get userId from socket
-    const sid = (socket as any).auth?.userId || (socket as any).userId;
-    if (sid) setUserId(sid);
+    void socketService.connect().then(onConnect).catch(() => {
+      if (mounted) setConnected(false);
+    });
 
     return () => {
       mounted = false;
-      socket.off('poker:table_state', onTableState);
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('poker:chat', onChat);
-      socket.emit('poker:leave_table', { tableId });
+      socketService.off('poker:table_state', onTableState);
+      socketService.off('connect', onConnect);
+      socketService.off('disconnect', onDisconnect);
+      socketService.off('poker:chat', onChat);
+      socketService.getSocket()?.emit('poker:leave_table', { tableId });
     };
   }, [tableId]);
 
@@ -690,21 +663,13 @@ export default function PokerScreen() {
     setChatOpen(false);
   }, [tableId]);
 
-  // Find hero seat index for seat ordering
-  const heroSeatIdx = state?.seats.findIndex(s => s.userId === userId) ?? -1;
-
-  // Pick layout for current seat count and rotate so hero is at position 0
-  const seatCount = state?.seats.length ?? 8;
-  const seatLayout = SEAT_LAYOUTS[Math.min(Math.max(seatCount, 6), 9)] ?? SEAT_LAYOUTS[8];
-
-  const rotatedPositions = useMemo(() => {
-    if (!state || heroSeatIdx < 0) return seatLayout;
-    const n = state.seats.length;
-    return state.seats.map((_, i) => {
-      const visualIdx = (i - heroSeatIdx + n) % n;
-      return seatLayout[visualIdx % seatLayout.length];
-    });
-  }, [state?.seats.length, heroSeatIdx, seatLayout]);
+  const occupiedSeats = useMemo(() => {
+    const seats = state?.seats.filter(seat => seat.userId) ?? [];
+    const hero = seats.findIndex(seat => seat.userId === userId);
+    return hero < 0 ? seats : [...seats.slice(hero), ...seats.slice(0, hero)];
+  }, [state?.seats, userId]);
+  const crowded = occupiedSeats.length > 9;
+  const seatPositions = generateSeatPositions(Math.max(2, occupiedSeats.length));
 
   // Countdown pulse animation
   const countdownPulse = useRef(new Animated.Value(1)).current;
@@ -758,6 +723,28 @@ export default function PokerScreen() {
     ? (state.dealerSeat + 1) % state.seats.length
     : (state.dealerSeat + 2) % state.seats.length;
 
+  const renderSeat = (seat: PokerSeatClient, idx: number) => {
+    const pos = seatPositions[idx];
+    const inset = 5400 / width;
+    const left = Math.max(inset, Math.min(100 - inset, pos.left));
+    const top = Math.max(0, Math.min(tableHeight - 164, tableHeight * pos.top / 100 - 82));
+    return (
+      <View key={seat.seatIndex} style={[st.seatContainer, crowded
+        ? { position: 'relative', transform: [{ scale: portrait ? 1 : 0.75 }], marginHorizontal: 6 }
+        : { top, left: `${left}%`, transform: [{ translateX: -48 }, { scale: compact ? 0.8 : 1 }] }]}>
+        <SeatView seat={seat}
+          isDealer={state.dealerSeat === seat.seatIndex}
+          isSmallBlind={sbSeat === seat.seatIndex}
+          isBigBlind={bbSeat === seat.seatIndex}
+          isActive={state.activeSeat === seat.seatIndex}
+          isHero={seat.userId === userId}
+          winner={winnerMap.get(seat.seatIndex) ?? null}
+          chatText={chatMap.get(seat.seatIndex) ?? null}
+          countdown={state.activeSeat === seat.seatIndex ? state.countdown : 0} />
+      </View>
+    );
+  };
+
   return (
     <View style={st.root}>
       <StatusBar hidden />
@@ -768,7 +755,7 @@ export default function PokerScreen() {
           <Text style={st.backBtnText}>← Back</Text>
         </TouchableOpacity>
         <View style={st.topCenter}>
-          <Text style={st.tableInfoText}>Hand #{state.handNumber ?? 0}</Text>
+          <Text style={st.tableInfoText}>Hand #{state.handNumber ?? 0} · {occupiedSeats.length}/{state.seats.length} players</Text>
         </View>
         <View style={st.countdown}>
           {state.countdown > 0 && state.phase !== 'waiting' && state.phase !== 'showdown' && (
@@ -786,48 +773,32 @@ export default function PokerScreen() {
       </View>
 
       {/* Table area */}
-      <View style={st.tableArea}>
+      <View style={st.tableArea} onLayout={event => setTableHeight(event.nativeEvent.layout.height)}>
         <TableFelt />
 
         {/* Community cards + pot */}
-        <View style={st.communityArea}>
+        <View style={[st.communityArea, (crowded || compact) && { top: 8 }]}>
           <AnimatedPotDisplay pots={state.pots} />
-          <View style={st.communityCards}>
+          <View style={[st.communityCards, portrait && { width: 140, flexWrap: 'wrap', gap: 4 }]}>
             {state.communityCards.map((card, i) => (
-              <DealAnimatedCard key={`c-${card.rank}-${card.suit}-${i}`} card={card} size="md" delay={i * 80} />
+              <DealAnimatedCard key={`c-${card.rank}-${card.suit}-${i}`} card={card} size={portrait || compact ? 'sm' : 'md'} delay={i * 80} />
             ))}
             {Array.from({ length: 5 - state.communityCards.length }).map((_, i) => (
-              <View key={`empty-${i}`} style={st.communityPlaceholder} />
+              <View key={`empty-${i}`} style={[st.communityPlaceholder, (portrait || compact) && { width: 38, height: 54 }]} />
             ))}
           </View>
         </View>
 
         {/* Seats */}
-        {state.seats.map((seat, idx) => {
-          const pos = rotatedPositions[idx % rotatedPositions.length];
-          return (
-            <View
-              key={idx}
-              style={[
-                st.seatContainer,
-                { top: `${pos.top}%`, left: `${pos.left}%` },
-              ]}
-            >
-              <SeatView
-                seat={seat}
-                seatPosition={pos}
-                isDealer={state.dealerSeat === idx}
-                isSmallBlind={sbSeat === idx}
-                isBigBlind={bbSeat === idx}
-                isActive={state.activeSeat === idx}
-                isHero={seat.userId === userId}
-                winner={winnerMap.get(idx) ?? null}
-                chatText={chatMap.get(idx) ?? null}
-                countdown={state.activeSeat === idx ? state.countdown : 0}
-              />
-            </View>
-          );
-        })}
+        {crowded ? <>
+          <Text style={{ position: 'absolute', top: portrait ? 156 : 110, alignSelf: 'center', color: C.textSec, fontSize: 12 }}>
+            Swipe to see all players
+          </Text>
+          <ScrollView horizontal style={{ position: 'absolute', top: portrait ? 178 : 130, bottom: 0, left: 0, right: 0 }}
+            contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 6 }}>
+            {occupiedSeats.map(renderSeat)}
+          </ScrollView>
+        </> : occupiedSeats.map(renderSeat)}
       </View>
 
       {/* Bottom bar: actions + chat toggle */}
@@ -1075,8 +1046,8 @@ const st = StyleSheet.create({
 
   // ── Bet pill ────────────────────────────────────────────────────────────
   seatBet: {
-    position: 'absolute',
-    bottom: -18,
+    minHeight: 20,
+    marginTop: 3,
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'rgba(18,18,42,0.85)',
@@ -1155,8 +1126,8 @@ const st = StyleSheet.create({
     gap: 6,
   },
   raiseStepBtn: {
-    width: 28,
-    height: 28,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     backgroundColor: C.surfaceLight,
     borderWidth: 1,
@@ -1177,6 +1148,10 @@ const st = StyleSheet.create({
   },
   raiseAmountText: { color: C.gold, fontSize: 13, fontWeight: '800' },
   raisePreset: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 10,
@@ -1188,10 +1163,12 @@ const st = StyleSheet.create({
 
   actionBar: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'center',
     gap: 8,
   },
   actionBtn: {
+    minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 20,
@@ -1221,6 +1198,7 @@ const st = StyleSheet.create({
   },
   actionRaise: { padding: 0, overflow: 'hidden' },
   raiseGradient: {
+    minHeight: 44,
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 20,

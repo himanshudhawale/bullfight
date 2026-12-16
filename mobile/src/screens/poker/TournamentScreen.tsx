@@ -92,6 +92,8 @@ export default function TournamentScreen() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [listError, setListError] = useState('');
+  const [actionError, setActionError] = useState('');
 
   // Detail / in-game state
   const [detail, setDetail] = useState<Tournament | null>(null);
@@ -111,7 +113,8 @@ export default function TournamentScreen() {
   const fetchList = useCallback(() => {
     socketService.listTournaments((res) => {
       const list = Array.isArray(res) ? res : res?.tournaments;
-      if (Array.isArray(list)) setTournaments(list);
+      if (Array.isArray(list)) { setTournaments(list); setListError(''); }
+      else setListError(res?.error || 'Could not load tournaments. Pull down to retry.');
       setLoading(false);
       setRefreshing(false);
     });
@@ -187,7 +190,8 @@ export default function TournamentScreen() {
   // ------ Actions ---------------------------------------------------------
   const handleRegister = (id: string) => {
     socketService.registerTournament(id, (res) => {
-      if (!res?.ok) return;
+      if (!res?.ok) { setActionError(res?.error || 'Registration failed. Please try again.'); return; }
+      setActionError('');
       fetchList();
       if (res.state && playing(res.state.status)) fetchState(id);
     });
@@ -195,7 +199,8 @@ export default function TournamentScreen() {
 
   const handleUnregister = (id: string) => {
     socketService.unregisterTournament(id, (res) => {
-      if (res?.ok) fetchList();
+      if (res?.ok) { setActionError(''); fetchList(); }
+      else setActionError(res?.error || 'Could not leave the tournament. Please try again.');
     });
   };
 
@@ -469,6 +474,8 @@ export default function TournamentScreen() {
         <View style={st.backBtn} />
       </View>
 
+      {!!actionError && <Text accessibilityRole="alert"
+        style={{ color: '#FFB5AE', paddingHorizontal: 20, paddingVertical: 10 }}>{actionError}</Text>}
       {loading ? (
         <View style={st.centered}>
           <ActivityIndicator size="large" color={colors.primary} />
@@ -490,7 +497,7 @@ export default function TournamentScreen() {
             />
           }
           ListEmptyComponent={
-            <Text style={st.emptyText}>No tournaments available right now.</Text>
+            <Text style={st.emptyText}>{listError || 'No tournaments available right now.'}</Text>
           }
         />
       )}

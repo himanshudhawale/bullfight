@@ -81,7 +81,7 @@ export default function GiftChipsModal({ visible, onClose, friend, onSuccess }: 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={s.overlay}>
-        <View style={[s.card, glassStyle]}>
+        <View style={[s.card, glassStyle.card]}>
           {success ? (
             <View style={s.successWrap}>
               <Animated.View style={[s.checkCircle, { transform: [{ scale: checkScale }] }]}>
@@ -131,7 +131,7 @@ export default function GiftChipsModal({ visible, onClose, friend, onSuccess }: 
 
               <TouchableOpacity onPress={handleSend} disabled={loading} style={s.sendWrap}>
                 <LinearGradient
-                  colors={gradients.gold}
+                  colors={gradients.goldButton as [string, string, ...string[]]}
                   style={[s.sendBtn, loading && { opacity: 0.6 }]}
                   start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
                 >
@@ -165,15 +165,15 @@ function formatChips(n: number): string {
 const s = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center' },
   card: {
-    width: wp(340), borderRadius: borderRadius.xl, padding: spacing.lg, ...shadows.strong,
+    width: wp(340), borderRadius: borderRadius.xl, padding: spacing.lg, ...shadows.card,
   },
-  title: { color: colors.textPrimary, fontSize: fs(20), fontWeight: '700', textAlign: 'center' },
+  title: { color: colors.text, fontSize: fs(20), fontWeight: '700', textAlign: 'center' },
   friendLabel: {
     color: colors.gold, fontSize: fs(14), textAlign: 'center', marginTop: spacing.xs, marginBottom: spacing.md,
   },
   input: {
     backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: borderRadius.md,
-    padding: spacing.sm, color: colors.textPrimary, fontSize: fs(18),
+    padding: spacing.sm, color: colors.text, fontSize: fs(18),
     textAlign: 'center', marginBottom: spacing.sm,
   },
   quickRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: spacing.md },

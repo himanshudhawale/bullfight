@@ -28,18 +28,32 @@ export default function PokerTableSelectScreen() {
   const navigation = useNavigation<any>();
   const [tables, setTables] = useState<PokerTable[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
+    let mounted = true;
     const handleTables = (data: PokerTable[]) => {
+      if (!mounted) return;
       setTables(data);
       setLoading(false);
+      setError('');
+      clearTimeout(timeout);
     };
-
+    const refresh = () => { socketService.getSocket()?.emit('poker:list_tables'); };
     socketService.on('poker:tables', handleTables);
-    socketService.getSocket()?.emit('poker:list_tables');
+    socketService.on('connect', refresh);
+    void socketService.connect().then(refresh).catch(() => {
+      if (mounted) { setError('Could not load tables. Go back and try again.'); setLoading(false); }
+    });
+    const timeout = setTimeout(() => {
+      if (mounted) { setLoading(false); setError(current => current || 'Tables did not respond. Go back and try again.'); }
+    }, 12_000);
 
     return () => {
+      mounted = false;
+      clearTimeout(timeout);
       socketService.off('poker:tables', handleTables);
+      socketService.off('connect', refresh);
     };
   }, []);
 
@@ -76,6 +90,7 @@ export default function PokerTableSelectScreen() {
         contentContainerStyle={styles.list}
         showsVerticalScrollIndicator={false}
       >
+        {!!error && <Text style={{ color: colors.error }}>{error}</Text>}
         {tables.map((table) => {
           const cfg = getTierConfig(table.tier);
           const emoji = cfg?.emoji ?? '🂠';

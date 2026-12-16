@@ -11,6 +11,7 @@ import {
   Animated,
   StatusBar,
   Dimensions,
+  useWindowDimensions,
   Platform,
   Image,
   ImageBackground,
@@ -20,6 +21,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, fonts, spacing, borderRadius, wp, hp, screen } from '../../theme';
 import { socketService } from '../../services/socket';
+import { playSoundEffect } from '../../services/audioEffects';
 import PlayingCard from '../../components/PlayingCard';
 import PremiumIcon, { getIconSymbol, getIconColor } from '../../components/PremiumIcon';
 
@@ -123,9 +125,6 @@ function BgImage({
 // ---------------------------------------------------------------------------
 // Server URL — TODO: move to env/config
 // ---------------------------------------------------------------------------
-const SERVER_URL = Platform.OS === 'android'
-  ? 'http://10.0.2.2:3000'  // Android emulator → host localhost
-  : 'http://localhost:3000';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -226,14 +225,14 @@ const CONFETTI_COLORS = ['#DAA520', '#26D95C', '#E74C3C', '#FF69B4', '#00BFFF', 
 
 /** Abbreviate large numbers: 1200 → "$1.2K" */
 function formatChips(n: number): string {
-  if (n == null) return '$0';
+  if (n == null) return '0';
   const abs = Math.abs(n);
   const sign = n < 0 ? '-' : '';
-  if (abs >= 1_000_000_000_000) return `${sign}$${(abs / 1_000_000_000_000).toFixed(1)}T`;
-  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(1)}B`;
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
-  return `${sign}$${abs}`;
+  if (abs >= 1_000_000_000_000) return `${sign}${(abs / 1_000_000_000_000).toFixed(1)}T`;
+  if (abs >= 1_000_000_000) return `${sign}${(abs / 1_000_000_000).toFixed(1)}B`;
+  if (abs >= 1_000_000) return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${sign}${(abs / 1_000).toFixed(1)}K`;
+  return `${sign}${abs}`;
 }
 
 function clamp(value: number, min: number, max: number) {
@@ -594,11 +593,13 @@ function BetModal({
   onClose: () => void;
 }) {
   const safeMax = Math.max(minBet, maxChips);
+  const { width, height } = useWindowDimensions();
+  const compact = height < 500;
+  const [trackWidth, setTrackWidth] = useState(200);
   const [amount, setAmount] = useState(minBet);
   const [selectedChip, setSelectedChip] = useState<number | null>(null);
   const scaleAnim = useRef(new Animated.Value(0.9)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
-  const okGlow = useRef(new Animated.Value(0)).current;
   const chipScales = useRef(PRESET_CHIPS.map(() => new Animated.Value(1))).current;
 
   useEffect(() => {
@@ -613,19 +614,6 @@ function BetModal({
       ]).start();
     }
   }, [visible, minBet]);
-
-  // Place Bet button glow pulse
-  useEffect(() => {
-    if (!visible) return;
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(okGlow, { toValue: 1, duration: 1200, useNativeDriver: true }),
-        Animated.timing(okGlow, { toValue: 0, duration: 1200, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [visible]);
 
   const handlePreset = (val: number, index: number) => {
     setAmount(clamp(val, minBet, safeMax));
@@ -644,16 +632,15 @@ function BetModal({
   };
 
   const pct = safeMax > minBet ? ((amount - minBet) / (safeMax - minBet)) * 100 : 100;
-  const tooExpensive = amount > safeMax;
+  const tooExpensive = amount > maxChips;
 
   return (
     <Modal visible={visible} transparent animationType="none" onRequestClose={onClose}>
       <Pressable style={s.modalOverlay} onPress={onClose}>
         <Pressable onPress={(e) => e.stopPropagation()}>
-        <Animated.View style={[s.modalCard, { opacity: opacityAnim, transform: [{ scale: scaleAnim }] }]}>
-          {/* Ambient glow behind card */}
-          <View style={s.modalGlowTop} pointerEvents="none" />
-          <View style={s.modalGlowBottom} pointerEvents="none" />
+        <Animated.View style={[s.modalCard, { width: Math.min(width - 24, 480), maxHeight: height - 24,
+          padding: 0, opacity: opacityAnim, transform: [{ scale: scaleAnim }] }]}>
+          <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ padding: 16 }}>
 
           {/* Header */}
           <View style={s.modalHeader}>
@@ -676,7 +663,7 @@ function BetModal({
               const available = PRESET_CHIPS.filter((v) => v <= safeMax);
               const items = available.length > 0 ? available : [minBet];
               const mid = Math.ceil(items.length / 2);
-              const rows = [items.slice(0, mid), items.slice(mid)];
+              const rows = compact ? [items] : [items.slice(0, mid), items.slice(mid)];
               return rows.map((row, ri) => (
                 <View key={ri} style={s.presetGridRow}>
                   {row.map((val) => {
@@ -686,11 +673,11 @@ function BetModal({
                       <Animated.View key={val} style={{ transform: [{ scale: chipScales[chipIdx >= 0 ? chipIdx : 0] }] }}>
                         <TouchableOpacity
                           activeOpacity={0.8}
-                          style={[s.chipBtn, isActive && s.chipBtnActive]}
+                          style={[s.chipBtn, { width: compact ? 54 : Math.floor((Math.min(width - 24, 480) - 48) / 3) },
+                            isActive && s.chipBtnActive]}
+                          accessibilityRole="button" accessibilityLabel={`Bet ${val} chips`}
                           onPress={() => handlePreset(val, chipIdx >= 0 ? chipIdx : 0)}
                         >
-                          {/* Inner gradient ring */}
-                          <View style={[s.chipRing, isActive && s.chipRingActive]} />
                           <Text style={[s.chipSelectText, isActive && s.chipTextActive]}>
                             {formatChips(val)}
                           </Text>
@@ -705,26 +692,27 @@ function BetModal({
 
           {/* Slider */}
           <View style={s.sliderRow}>
-            <TouchableOpacity style={s.sliderBtn} onPress={() => adjustSlider('down')}>
+            <TouchableOpacity style={s.sliderBtn} onPress={() => adjustSlider('down')}
+              accessibilityRole="button" accessibilityLabel="Decrease bet">
               <Text style={s.sliderBtnText}>−</Text>
             </TouchableOpacity>
             <View style={s.sliderTrackWrap}>
               <View
                 style={s.sliderTrack}
+                onLayout={e => setTrackWidth(e.nativeEvent.layout.width)}
                 onStartShouldSetResponder={() => true}
                 onMoveShouldSetResponder={() => true}
                 onResponderGrant={(e) => {
                   setSelectedChip(null);
-                  const p = Math.max(0, Math.min(1, e.nativeEvent.locationX / 200));
+                  const p = Math.max(0, Math.min(1, e.nativeEvent.locationX / Math.max(1, trackWidth)));
                   setAmount(clamp(Math.round(minBet + p * (safeMax - minBet)), minBet, safeMax));
                 }}
                 onResponderMove={(e) => {
-                  const p = Math.max(0, Math.min(1, e.nativeEvent.locationX / 200));
+                  const p = Math.max(0, Math.min(1, e.nativeEvent.locationX / Math.max(1, trackWidth)));
                   setAmount(clamp(Math.round(minBet + p * (safeMax - minBet)), minBet, safeMax));
                 }}
               >
                 {/* Track glow under fill */}
-                <View style={[s.sliderFillGlow, { width: `${pct}%` }]} />
                 <View style={[s.sliderFill, { width: `${pct}%` }]} />
                 {/* Premium knob */}
                 <View style={[s.sliderThumb, { left: `${pct}%` }]}>
@@ -732,7 +720,8 @@ function BetModal({
                 </View>
               </View>
             </View>
-            <TouchableOpacity style={s.sliderBtn} onPress={() => adjustSlider('up')}>
+            <TouchableOpacity style={s.sliderBtn} onPress={() => adjustSlider('up')}
+              accessibilityRole="button" accessibilityLabel="Increase bet">
               <Text style={s.sliderBtnText}>+</Text>
             </TouchableOpacity>
           </View>
@@ -765,16 +754,6 @@ function BetModal({
                     opacity: pressed ? 0.9 : 1,
                   },
                 ]}>
-                  {/* Glow pulse behind */}
-                  <Animated.View
-                    style={[s.modalOkGlow, {
-                      opacity: okGlow.interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [0.2, 0.5],
-                      }),
-                    }]}
-                    pointerEvents="none"
-                  />
                   <Text style={[s.modalOkText, tooExpensive && { color: 'rgba(255,255,255,0.3)' }]}>
                     {tooExpensive ? 'NOT ENOUGH' : `${getIconSymbol('diamond')}  PLACE BET`}
                   </Text>
@@ -782,6 +761,7 @@ function BetModal({
               )}
             </Pressable>
           </View>
+          </ScrollView>
         </Animated.View>
         </Pressable>
       </Pressable>
@@ -945,9 +925,6 @@ function AnimatedBetCell({
     Animated.spring(scaleAnim, { toValue: selected ? 1.03 : 1, useNativeDriver: true, speed: 20, bounciness: 8 }).start();
   };
 
-  const btnSource = ASSETS.btnBetBase;
-  const selectedOverlay = selected;
-
   return (
     <TouchableOpacity
       style={[s.handCell, disabled && s.handCellDisabled]}
@@ -956,23 +933,15 @@ function AnimatedBetCell({
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       activeOpacity={0.85}
+      accessibilityRole="button"
+      accessibilityLabel={`${hand.label}, pays ${mult} times`}
+      accessibilityState={{ disabled, selected }}
     >
-      <Animated.View style={[s.handCellOuter, { transform: [{ scale: scaleAnim }] }]}>
-        {/* Button asset as absolute background */}
-        <Image
-          source={btnSource}
-          style={s.handCellBgImg}
-          resizeMode="stretch"
-        />
-        {/* Gold tint overlay when selected */}
-        {selectedOverlay && (
-          <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(212,175,55,0.2)', borderRadius: 8 }} />
-        )}
-        {/* Content — horizontal row: icon | label | multiplier */}
+      <Animated.View style={[s.handCellOuter, { transform: [{ scale: scaleAnim }],
+        borderColor: selected ? '#E0C279' : '#465469', backgroundColor: selected ? '#3A3425' : '#1D293A' }]}>
         <View style={s.handCellContent}>
-          <PremiumIcon name={hand.icon} size={16} />
-          <View style={s.handCellLabels}>
-            <Text style={[s.handCellName, disabled && s.handCellNameDisabled, selected && s.handCellNameSelected]} numberOfLines={1}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+            <Text style={[s.handCellName, disabled && s.handCellNameDisabled, selected && s.handCellNameSelected]} numberOfLines={2}>
               {hand.label}
             </Text>
           </View>
@@ -1055,6 +1024,9 @@ function AnimatedWinnerBtn({
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
       activeOpacity={0.9}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
     >
       <Animated.View style={{ transform: [{ scale: Animated.multiply(scaleAnim, pulseAnim) }], width: '100%' }}>
         <View style={s.winnerBtnBg}>
@@ -1210,6 +1182,10 @@ export default function GameScreen() {
   const navigation = useNavigation();
   const route = useRoute<RouteProp<GameRouteParams, 'Game'>>();
   const tier = route.params.tier;
+  const { width, height } = useWindowDimensions();
+  const showSidebars = width >= 700;
+  const hands = HAND_GRID.flat();
+  const betRows = height > width ? [0, 2, 4, 6, 8].map(i => hands.slice(i, i + 2)) : HAND_GRID;
 
   // Game state from server
   const [gs, setGs] = useState<GameState | null>(null);
@@ -1308,6 +1284,7 @@ export default function GameScreen() {
 
         const onBetOk = (result: any) => {
           if (!mounted) return;
+          playSoundEffect('bet');
           toast.show(`Bet placed! ${formatChips(result?.amount ?? 0)}`, C.green);
         };
 
@@ -1332,6 +1309,7 @@ export default function GameScreen() {
           const net = totalWon - totalLost;
 
           if (net > 0) {
+            playSoundEffect('win');
             flashOverlay.flash('rgba(38,217,92,0.25)');
             toast.show(`Won ${formatChips(totalWon)}!`, C.green, 3500);
           } else if (net < 0 || totalLost > 0) {
@@ -1356,6 +1334,13 @@ export default function GameScreen() {
         const onDisconnect = () => {
           if (!mounted) return;
           setConnected(false);
+        };
+        const onReconnect = () => {
+          if (!mounted) return;
+          setConnected(true);
+          setError(null);
+          socket.emit('join_tier', { tier });
+          socket.emit('get_leaderboard', { tier, period: lbPeriod });
         };
 
         const onHistory = ({ entries }: { entries: any[] }) => {
@@ -1511,6 +1496,7 @@ export default function GameScreen() {
         socket.on('payout', onPayout);
         socket.on('error', onError);
         socket.on('disconnect', onDisconnect);
+        socket.on('connect', onReconnect);
         socket.on('history', onHistory);
         socket.on('emote_received', onEmoteReceived);
         socket.on('round_start', onRoundStart);
@@ -1527,6 +1513,7 @@ export default function GameScreen() {
           socket.off('payout', onPayout);
           socket.off('error', onError);
           socket.off('disconnect', onDisconnect);
+          socket.off('connect', onReconnect);
           socket.off('history', onHistory);
           socket.off('emote_received', onEmoteReceived);
           socket.off('round_start', onRoundStart);
@@ -1534,6 +1521,7 @@ export default function GameScreen() {
           socket.off('countdown', onCountdown);
           socket.off('round_result', onRoundResult);
           socket.off('bet_update', onBetUpdate);
+          socket.emit('leave_tier', { tier });
         };
       } catch (err: any) {
         if (!mounted) return;
@@ -1603,7 +1591,7 @@ export default function GameScreen() {
     if (!socket) { navigation.goBack(); return; }
 
     // Wait for server to confirm chips are saved to Cosmos, then navigate
-    socket.emit('leave_tier', { tier }, (res: any) => {
+    socket.timeout(3000).emit('leave_tier', { tier }, (_error: Error | null, res: any) => {
       if (res?.ok && res.chips !== undefined) {
         const { useAuthStore } = require('../../stores/authStore');
         const store = useAuthStore.getState();
@@ -1614,8 +1602,6 @@ export default function GameScreen() {
       navigation.goBack();
     });
 
-    // Safety timeout — navigate back even if ack never arrives
-    setTimeout(() => { navigation.goBack(); }, 3000);
   }, [tier, navigation]);
 
   const handleSendEmote = useCallback((emoteId: string) => {
@@ -1664,7 +1650,8 @@ export default function GameScreen() {
 
       {/* ============ TOP BAR ============ */}
       <View style={s.topBar}>
-        <TouchableOpacity style={s.backBtn} onPress={handleGoBack}>
+        <TouchableOpacity style={s.backBtn} onPress={handleGoBack}
+          accessibilityRole="button" accessibilityLabel="Back to lobby" hitSlop={8}>
           <Text style={s.backBtnText}>◀ BACK</Text>
         </TouchableOpacity>
         <View style={{ flex: 1 }} />
@@ -1677,11 +1664,11 @@ export default function GameScreen() {
       {/* ============ MAIN ROW: Left sidebar | Center | Right sidebar ============ */}
       <View style={s.mainRow}>
         {/* --- LEFT SIDEBAR: Leaderboard --- */}
-        <LeaderboardPanel
+        {showSidebars && <LeaderboardPanel
           entries={leaderboard}
           period={lbPeriod}
           onTogglePeriod={() => setLbPeriod((p) => (p === '24h' ? '7d' : '24h'))}
-        />
+        />}
 
         {/* --- CENTER AREA --- */}
         <View style={s.center}>
@@ -1735,13 +1722,12 @@ export default function GameScreen() {
           </View>
 
           {/* Ambient floating particles */}
-          <AmbientParticles />
 
           {/* Pot Display */}
           <View style={s.potContainer}>
             <View style={s.potBadge}>
               <PremiumIcon name="coin" size={14} />
-              <View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 <Text style={s.potLabel}>TOTAL POT</Text>
                 <AnimatedNumber value={gs?.roundTotalBets ?? 0} style={s.potValue} duration={800} />
               </View>
@@ -1752,9 +1738,6 @@ export default function GameScreen() {
           <View style={s.playArea}>
             {/* Player A */}
             <View style={[s.playerSection, isShowdown && gs?.winner !== 'tie' && gs?.winner !== 'a' && s.playerSectionDimmed]}>
-              <View style={s.playerAvatarWrap}>
-                <Image source={ASSETS.playerA} style={s.playerAvatarImg} />
-              </View>
               <Text style={s.playerName} numberOfLines={1}>
                 {gs?.playerA?.name ?? 'Player A'}
               </Text>
@@ -1796,9 +1779,6 @@ export default function GameScreen() {
 
             {/* Player B */}
             <View style={[s.playerSection, isShowdown && gs?.winner !== 'tie' && gs?.winner !== 'b' && s.playerSectionDimmed]}>
-              <View style={s.playerAvatarWrap}>
-                <Image source={ASSETS.playerB} style={s.playerAvatarImg} />
-              </View>
               <Text style={s.playerName} numberOfLines={1}>
                 {gs?.playerB?.name ?? 'Player B'}
               </Text>
@@ -1849,10 +1829,6 @@ export default function GameScreen() {
             ))}
           </View>
 
-          {/* Highest winner hand label */}
-          {isShowdown && gs?.winner && gs.winner !== 'tie' && (
-            <Text style={s.highestHandLabel}>HIGHEST WINNER HAND</Text>
-          )}
 
           {/* Showdown results overlay */}
           {isShowdown && gs?.winner && (
@@ -1883,16 +1859,16 @@ export default function GameScreen() {
         </View>
 
         {/* --- RIGHT SIDEBAR: Hand type aggregate bets --- */}
-        <HandBetsSidebar
+        {showSidebars && <HandBetsSidebar
           bets={gs?.bets ?? {}}
           handNames={handNames}
           multipliers={multipliers}
-        />
+        />}
       </View>
 
       {/* ============ BOTTOM PANEL: Hand type betting grid ============ */}
       <View style={s.bottomPanel}>
-        {HAND_GRID.map((row, ri) => (
+        {betRows.map((row, ri) => (
           <View key={ri} style={s.handGridRow}>
             {row.map((hand) => {
               const mult = multipliers[hand.key] ?? 0;
@@ -2283,7 +2259,7 @@ const s = StyleSheet.create({
   // Layer 2: Dark glass overlay
   centerDarkOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(8,11,22,0.55)',
+    backgroundColor: 'rgba(8,11,22,0.8)',
   },
   // Layer 3: FX particles
   centerFxImg: {
@@ -2292,7 +2268,7 @@ const s = StyleSheet.create({
     left: 0,
     width: '100%',
     height: '100%',
-    opacity: 0.3,
+    opacity: 0.08,
   },
   // Layer 4: Ambient glow
   glowTop: {
@@ -2376,11 +2352,6 @@ const s = StyleSheet.create({
     paddingHorizontal: wp(14),
     paddingVertical: hp(6),
     gap: wp(8),
-    shadowColor: C.neonPurple,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.5,
-    shadowRadius: C.glowLg,
-    elevation: 14,
   },
   potChipIcon: {
     width: wp(28),
@@ -2402,9 +2373,6 @@ const s = StyleSheet.create({
     fontSize: wp(18),
     fontWeight: '900',
     letterSpacing: 1,
-    textShadowColor: 'rgba(218,165,32,0.6)',
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 6,
   },
 
   // Play area (players + VS)
@@ -2429,25 +2397,20 @@ const s = StyleSheet.create({
     resizeMode: 'cover',
   },
   playerAvatarWrap: {
-    width: wp(80),
-    height: wp(80),
-    borderRadius: wp(40),
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     borderWidth: 2,
-    borderColor: 'rgba(138,92,255,0.5)',
+    borderColor: '#596579',
     backgroundColor: 'rgba(12,15,28,0.7)',
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 3,
-    shadowColor: C.neonPurple,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.4,
-    shadowRadius: wp(12),
-    elevation: 8,
     overflow: 'hidden',
   },
   playerAvatarImg: {
-    width: '100%',
-    height: '100%',
+    width: '125%',
+    height: '125%',
     borderRadius: wp(40),
     resizeMode: 'cover',
   } as any,
@@ -2556,6 +2519,7 @@ const s = StyleSheet.create({
     marginBottom: 4,
   },
   winnerBtnBg: {
+    minHeight: 44,
     paddingHorizontal: wp(14),
     paddingVertical: hp(7),
     alignItems: 'center',
@@ -2642,7 +2606,8 @@ const s = StyleSheet.create({
   },
   handCellOuter: {
     width: '100%',
-    height: hp(56),
+    height: 52,
+    borderWidth: 1,
     borderRadius: wp(10),
     overflow: 'hidden',
     position: 'relative',
@@ -2656,9 +2621,10 @@ const s = StyleSheet.create({
   } as any,
   handCellContent: {
     flex: 1,
-    flexDirection: 'row',
+    flexDirection: 'column',
     alignItems: 'center',
-    paddingHorizontal: wp(8),
+    justifyContent: 'center',
+    paddingHorizontal: 4,
     zIndex: 2,
   } as any,
   handCellIcon: {
@@ -2673,8 +2639,9 @@ const s = StyleSheet.create({
   },
   handCellName: {
     color: 'rgba(240, 246, 252, 0.92)',
-    fontSize: wp(11),
+    fontSize: 12,
     fontWeight: '700',
+    textAlign: 'center',
   },
   handCellNameDisabled: {
     color: C.textMuted,
@@ -2686,10 +2653,7 @@ const s = StyleSheet.create({
     color: C.gold,
     fontSize: wp(14),
     fontWeight: '900',
-    marginRight: wp(8),
-    textShadowColor: 'rgba(218,165,32,0.45)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 8,
+    marginRight: 0,
   },
   handCellMultDisabled: {
     color: C.textMuted,
@@ -2708,20 +2672,12 @@ const s = StyleSheet.create({
   modalCard: {
     width: wp(340),
     borderRadius: wp(22),
-    padding: wp(24),
+    padding: 16,
     overflow: 'hidden',
     backgroundColor: 'rgba(12,14,28,0.94)',
     borderWidth: 1,
     borderColor: 'rgba(212,175,55,0.30)',
-    shadowColor: '#8A5CFF',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.5,
-    shadowRadius: 40,
-    elevation: 24,
     position: 'relative',
-    ...Platform.select({
-      web: { boxShadow: '0 0 60px 12px rgba(138,92,255,0.25), 0 0 20px 4px rgba(212,175,55,0.15)' } as any,
-    }),
   } as any,
   modalGlowTop: {
     position: 'absolute',
@@ -2754,20 +2710,17 @@ const s = StyleSheet.create({
   },
   modalTitle: {
     color: C.gold,
-    fontSize: wp(22),
+    fontSize: 20,
     fontWeight: '900',
     textAlign: 'center',
     letterSpacing: 1,
-    textShadowColor: 'rgba(212,175,55,0.4)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 12,
   },
   modalAmountWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    marginVertical: 12,
-    paddingVertical: hp(10),
+    marginVertical: 6,
+    paddingVertical: 6,
     paddingHorizontal: wp(20),
     borderRadius: wp(14),
     backgroundColor: 'rgba(138,92,255,0.06)',
@@ -2782,53 +2735,39 @@ const s = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: wp(32),
     fontWeight: '900',
-    textShadowColor: 'rgba(212,175,55,0.3)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 8,
   },
   modalDivider: {
     height: 1,
     backgroundColor: 'rgba(255,255,255,0.06)',
-    marginVertical: 14,
+    marginVertical: 6,
     marginHorizontal: 10,
   },
 
   // Casino chip preset buttons
   presetGrid: {
-    marginBottom: 18,
-    gap: 10,
+    marginBottom: 10,
+    gap: 8,
   },
   presetGridRow: {
     flexDirection: 'row',
     justifyContent: 'center',
-    gap: 10,
+    gap: 6,
   },
   chipBtn: {
     width: wp(85),
-    height: hp(46),
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: wp(24),
+    borderRadius: 8,
     backgroundColor: 'rgba(22,27,34,0.70)',
     borderWidth: 1.5,
     borderColor: 'rgba(212,175,55,0.25)',
     overflow: 'hidden',
-    shadowColor: C.gold,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.08,
-    shadowRadius: 6,
-    elevation: 2,
   } as any,
   chipBtnActive: {
     backgroundColor: 'rgba(212,175,55,0.15)',
     borderColor: C.gold,
     borderWidth: 2,
-    shadowOpacity: 0.6,
-    shadowRadius: 16,
-    elevation: 8,
-    ...Platform.select({
-      web: { boxShadow: '0 0 16px 3px rgba(212,175,55,0.35)' } as any,
-    }),
   } as any,
   chipRing: {
     position: 'absolute',
@@ -2845,16 +2784,13 @@ const s = StyleSheet.create({
     borderColor: 'rgba(212,175,55,0.40)',
   },
   chipSelectText: {
-    color: 'rgba(240,246,252,0.6)',
+    color: C.text,
     fontSize: wp(14),
     fontWeight: '800',
     letterSpacing: 0.5,
   },
   chipTextActive: {
     color: C.gold,
-    textShadowColor: 'rgba(212,175,55,0.5)',
-    textShadowOffset: { width: 0, height: 0 },
-    textShadowRadius: 6,
   },
 
   // Premium slider
@@ -2865,8 +2801,8 @@ const s = StyleSheet.create({
     gap: 10,
   },
   sliderBtn: {
-    width: wp(36),
-    height: wp(36),
+    width: 44,
+    height: 44,
     borderRadius: wp(18),
     backgroundColor: 'rgba(22,27,34,0.60)',
     justifyContent: 'center',
@@ -2915,11 +2851,11 @@ const s = StyleSheet.create({
   sliderLabels: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginBottom: 18,
+    marginBottom: 10,
     paddingHorizontal: wp(46),
   },
   sliderLabel: {
-    color: 'rgba(139,148,158,0.5)',
+    color: C.textSec,
     fontSize: wp(10),
     fontWeight: '600',
   },
@@ -2932,12 +2868,14 @@ const s = StyleSheet.create({
   },
   modalCancelBtn: {
     flex: 1,
+    minHeight: 44,
     paddingVertical: hp(13),
     borderRadius: wp(14),
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
     backgroundColor: 'rgba(255,255,255,0.03)',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   modalCancelText: {
     color: 'rgba(139,148,158,0.8)',
@@ -2951,6 +2889,7 @@ const s = StyleSheet.create({
     overflow: 'hidden',
   },
   modalOkInner: {
+    minHeight: 44,
     paddingVertical: hp(14),
     alignItems: 'center',
     justifyContent: 'center',
@@ -2958,14 +2897,6 @@ const s = StyleSheet.create({
     borderRadius: wp(14),
     borderWidth: 1,
     borderColor: 'rgba(34,200,85,0.35)',
-    shadowColor: '#1CA04B',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.5,
-    shadowRadius: 14,
-    elevation: 10,
-    ...Platform.select({
-      web: { boxShadow: '0 4px 20px 4px rgba(28,160,75,0.35)' } as any,
-    }),
   } as any,
   modalOkGlow: {
     position: 'absolute',

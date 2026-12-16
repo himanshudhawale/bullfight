@@ -7,32 +7,42 @@ import {
   appleSignIn,
   refreshAccessToken,
   getUserById,
+  guestLogin,
+  facebookSignIn,
 } from '../auth/authService';
 import { authMiddleware, AuthRequest } from '../auth/middleware';
+import { isInvalidSession, revokeSession } from '../auth/sessions';
 
 const router = Router();
 
 // ---- Validation Schemas ----
 const signupSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(8).max(128),
-  displayName: z.string().min(2).max(30),
+  email: z.string().trim().email(),
+  password: z.string().min(8).max(72).refine(value => Buffer.byteLength(value, 'utf8') <= 72, 'Password must be at most 72 UTF-8 bytes'),
+  displayName: z.string().trim().min(2).max(30),
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
-  password: z.string().min(1),
+  email: z.string().trim().email(),
+  password: z.string().min(1).max(72).refine(value => Buffer.byteLength(value, 'utf8') <= 72),
 });
 
 const socialLoginSchema = z.object({
-  idToken: z.string().min(1),
+  idToken: z.string().min(1).max(16_384),
 });
 
 const refreshSchema = z.object({
-  refreshToken: z.string().min(1),
+  refreshToken: z.string().min(1).max(16_384),
 });
 
 // ---- Routes ----
+router.post('/guest', async (_req: Request, res: Response) => {
+  try {
+    res.status(201).json(await guestLogin());
+  } catch {
+    res.status(503).json({ error: 'Guest sign-in is unavailable. Please try again.' });
+  }
+});
 
 // POST /api/auth/signup
 router.post('/signup', async (req: Request, res: Response) => {
@@ -46,27 +56,41 @@ router.post('/signup', async (req: Request, res: Response) => {
       return;
     }
     const status = err.message === 'Email already registered' ? 409 : 500;
-    res.status(status).json({ error: err.message });
+    res.status(status).json({ error: status === 409 ? 'Email already registered' : 'Sign-up is unavailable. Please try again.' });
   }
 });
 
 // POST /api/auth/login
 router.post('/login', async (req: Request, res: Response) => {
   try {
-    console.log('[LOGIN] attempt:', req.body.email);
     const { email, password } = loginSchema.parse(req.body);
     const result = await login(email, password);
-    console.log('[LOGIN] success:', email);
     res.json(result);
   } catch (err: any) {
-    console.log('[LOGIN] failed:', req.body.email, err.message);
     if (err instanceof z.ZodError) {
-      console.log('[LOGIN] validation errors:', JSON.stringify(err.errors));
       res.status(400).json({ error: 'Validation failed', details: err.errors });
       return;
     }
     const status = err.message === 'Invalid email or password' ? 401 : 500;
-    res.status(status).json({ error: err.message });
+    res.status(status).json({ error: status === 401 ? 'Invalid email or password' : 'Sign-in is unavailable. Please try again.' });
+  }
+});
+
+router.post('/facebook', async (req: Request, res: Response) => {
+  try {
+    const { accessToken } = z.object({ accessToken: z.string().min(1).max(16_384) }).parse(req.body);
+    res.json(await facebookSignIn(accessToken));
+  } catch {
+    res.status(401).json({ error: 'Facebook sign-in could not be verified' });
+  }
+});
+
+router.post('/logout', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    await revokeSession(req.userId!, req.sessionId!);
+    res.sendStatus(204);
+  } catch {
+    res.status(503).json({ error: 'Could not revoke session. Please try again.' });
   }
 });
 
@@ -81,7 +105,9 @@ router.post('/google', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Validation failed', details: err.errors });
       return;
     }
-    res.status(401).json({ error: err.message });
+    if (err.code === 'ACCOUNT_RECOVERY_REQUIRED') {
+      res.status(409).json({ error: err.message, code: err.code });
+    } else res.status(401).json({ error: 'Google sign-in could not be verified' });
   }
 });
 
@@ -96,7 +122,9 @@ router.post('/apple', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Validation failed', details: err.errors });
       return;
     }
-    res.status(401).json({ error: err.message });
+    if (err.code === 'ACCOUNT_RECOVERY_REQUIRED') {
+      res.status(409).json({ error: err.message, code: err.code });
+    } else res.status(401).json({ error: 'Apple sign-in could not be verified' });
   }
 });
 
@@ -111,7 +139,7 @@ router.post('/refresh', async (req: Request, res: Response) => {
       res.status(400).json({ error: 'Validation failed', details: err.errors });
       return;
     }
-    res.status(401).json({ error: err.message });
+    res.status(isInvalidSession(err) ? 401 : 503).json({ error: 'Could not refresh session. Please try again.' });
   }
 });
 
@@ -125,7 +153,7 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
     }
     res.json(user);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Could not load player account' });
   }
 });
 

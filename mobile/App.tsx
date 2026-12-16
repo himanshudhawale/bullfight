@@ -4,12 +4,15 @@ import { View, ActivityIndicator, StyleSheet } from 'react-native';
 import AppNavigator from './src/navigation/AppNavigator';
 import { useAuthStore } from './src/stores/authStore';
 import ErrorBoundary from './src/components/ErrorBoundary';
+import AudioManager from './src/components/AudioManager';
+import { usePreferencesStore } from './src/stores/preferencesStore';
 
 function AppContent() {
   const { loadUser, isLoading } = useAuthStore();
 
   useEffect(() => {
     loadUser();
+    void usePreferencesStore.getState().hydrate().catch(() => {});
   }, []);
 
   if (isLoading) {
@@ -23,6 +26,7 @@ function AppContent() {
   return (
     <>
       <StatusBar style="light" />
+      <AudioManager />
       <AppNavigator />
     </>
   );

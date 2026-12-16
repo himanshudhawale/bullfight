@@ -325,7 +325,6 @@ function BonusCardShell({
       ? 'rgba(212,175,55,0.35)'
       : 'rgba(255,255,255,0.08)';
 
-  const bonusMult = vipLevel && vipLevel > 1 ? getVipConfig(vipLevel as VipLevel).dailyBonusMultiplier : 0;
 
   // Pulsing gold border for available state
   const borderPulse = useRef(new Animated.Value(0.35)).current;
@@ -375,13 +374,6 @@ function BonusCardShell({
       {/* Decorative bg chip stack */}
       <Image source={STACK_ASSETS.small} style={st.cardBgDecor} resizeMode="contain" />
 
-      {/* VIP multiplier badge */}
-      {bonusMult > 0 && (
-        <View style={st.vipBadge}>
-          <PremiumIcon name="crown" size={10} />
-          <Text style={st.vipBadgeText}>{'\u00D7'}{bonusMult.toFixed(1)}</Text>
-        </View>
-      )}
 
       {children}
     </Animated.View>
@@ -432,16 +424,6 @@ function BonusCTA({
 
 /* ── VIP upsell footer ────────────────────────────────────────────── */
 
-function VipUpsellFooter({ vipLevel, bonusMult }: { vipLevel: number; bonusMult: number }) {
-  if (vipLevel <= 1) return null;
-  return (
-    <View style={st.upsellWrap}>
-      <Text style={st.upsellVip}>
-        VIP {vipLevel}: +{Math.round((bonusMult - 1) * 100)}% bonus
-      </Text>
-    </View>
-  );
-}
 
 /* ── Login Streak Card ────────────────────────────────────────────── */
 
@@ -473,7 +455,6 @@ function LoginStreakCard({
   const reward = STREAK_REWARDS[effectiveDay - 1] ?? STREAK_REWARDS[0];
 
   const vipLevel = (user?.vipLevel || 1) as VipLevel;
-  const bonusMult = getVipConfig(vipLevel).dailyBonusMultiplier;
 
   // Pulsing animation for current day dot
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -567,7 +548,6 @@ function LoginStreakCard({
         onPress={onClaim}
       />
 
-      <VipUpsellFooter vipLevel={vipLevel} bonusMult={bonusMult} />
     </BonusCardShell>
   );
 }
@@ -588,7 +568,6 @@ function HourlyBonusCard({
   const cardState: CardState = isAvailable ? 'available' : 'cooldown';
 
   const vipLevel = (user?.vipLevel || 1) as VipLevel;
-  const bonusMult = getVipConfig(vipLevel).dailyBonusMultiplier;
 
   return (
     <BonusCardShell state={cardState} vipLevel={vipLevel} priority="high">
@@ -621,7 +600,6 @@ function HourlyBonusCard({
         onPress={onClaim}
       />
 
-      <VipUpsellFooter vipLevel={vipLevel} bonusMult={bonusMult} />
     </BonusCardShell>
   );
 }
@@ -646,7 +624,6 @@ function RescueChipsCard({
   const cardState: CardState = isAvailable ? 'available' : 'cooldown';
 
   const vipLevel = (user?.vipLevel || 1) as VipLevel;
-  const bonusMult = getVipConfig(vipLevel).dailyBonusMultiplier;
 
   // Balance threshold bar (0 -> 1K range)
   const barProgress = Math.min(1, chips / BROKE_THRESHOLD);
@@ -704,7 +681,6 @@ function RescueChipsCard({
         onPress={onClaim}
       />
 
-      <VipUpsellFooter vipLevel={vipLevel} bonusMult={bonusMult} />
     </BonusCardShell>
   );
 }

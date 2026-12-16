@@ -2,15 +2,12 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView,
   Platform, ScrollView, Image, Animated, Dimensions, Alert } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import * as Google from 'expo-auth-session/providers/google';
-import * as WebBrowser from 'expo-web-browser';
-import * as AppleAuthentication from 'expo-apple-authentication';
+import SocialSignInButtons from '../../components/SocialSignInButtons';
 import { colors, fonts, wp, hp, fs } from '../../theme';
 import { useAuthStore } from '../../stores/authStore';
 import GradientButton from '../../components/GradientButton';
 import { getIconSymbol } from '../../components/PremiumIcon';
 
-WebBrowser.maybeCompleteAuthSession();
 
 const BULL_LOGO = require('../../../assets/game/bull_logo.png');
 const CHIP_SM = require('../../../assets/store/small_stack.png');
@@ -147,28 +144,10 @@ export default function SignupScreen({ onSwitchToLogin }: Props) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const { signup, googleSignIn, appleSignIn, isLoading, error, clearError } = useAuthStore();
+  const { signup, isLoading, error, clearError } = useAuthStore();
   const glowAnim = useRef(new Animated.Value(0)).current;
   const auraAnim = useRef(new Animated.Value(0)).current;
 
-  // Google OAuth
-  const [_googleRequest, googleResponse, promptGoogleAsync] = Google.useAuthRequest({
-    // TODO: Replace with your actual Google OAuth client ID
-    clientId: 'YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com',
-  });
-
-  useEffect(() => {
-    if (googleResponse?.type === 'success') {
-      const idToken = googleResponse.authentication?.idToken;
-      if (idToken) {
-        googleSignIn(idToken).catch(() => {
-          Alert.alert('Sign-In Failed', 'Google sign-in failed. Please try again.');
-        });
-      }
-    } else if (googleResponse?.type === 'error') {
-      Alert.alert('Sign-In Error', googleResponse.error?.message ?? 'Google sign-in encountered an error.');
-    }
-  }, [googleResponse]);
 
   useEffect(() => {
     Animated.parallel([
@@ -189,33 +168,6 @@ export default function SignupScreen({ onSwitchToLogin }: Props) {
     try { await signup(email, password, displayName); } catch {}
   };
 
-  const handleGoogleSignIn = async () => {
-    try {
-      await promptGoogleAsync();
-    } catch {
-      Alert.alert('Sign-In Error', 'Could not start Google sign-in. Please try again.');
-    }
-  };
-
-  const handleAppleSignIn = async () => {
-    try {
-      const credential = await AppleAuthentication.signInAsync({
-        requestedScopes: [
-          AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
-          AppleAuthentication.AppleAuthenticationScope.EMAIL,
-        ],
-      });
-      if (credential.identityToken) {
-        await appleSignIn(credential.identityToken);
-      } else {
-        Alert.alert('Sign-In Failed', 'No identity token received from Apple.');
-      }
-    } catch (err: any) {
-      if (err.code !== 'ERR_REQUEST_CANCELED') {
-        Alert.alert('Sign-In Error', 'Apple sign-in failed. Please try again.');
-      }
-    }
-  };
 
   return (
     <View style={styles.background}>
@@ -307,25 +259,7 @@ export default function SignupScreen({ onSwitchToLogin }: Props) {
               <View style={styles.dividerLine} />
             </View>
 
-            {/* Google */}
-            <GradientButton
-              title="Continue with Google"
-              onPress={handleGoogleSignIn}
-              variant="secondary"
-              size="md"
-              style={{ marginBottom: hp(10) }}
-            />
-
-            {/* Apple */}
-            {Platform.OS === 'ios' && (
-              <GradientButton
-                title="Continue with Apple"
-                onPress={handleAppleSignIn}
-                variant="outline"
-                size="md"
-                style={{ marginBottom: hp(10) }}
-              />
-            )}
+            <SocialSignInButtons />
 
             <TouchableOpacity onPress={onSwitchToLogin} style={styles.switchLink}>
               <Text style={styles.switchText}>
@@ -342,7 +276,7 @@ export default function SignupScreen({ onSwitchToLogin }: Props) {
 // ── Styles ───────────────────────────────────────────────────────────────────
 const SHADOW_ZERO = { width: 0, height: 0 };
 const styles = StyleSheet.create({
-  background: { flex: 1, backgroundColor: colors.background },
+  background: { flex: 1, backgroundColor: colors.background, overflow: 'hidden' },
   flex: { flex: 1 },
   vignette: { flex: 1 },
   scroll: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: wp(24), paddingVertical: hp(24) },

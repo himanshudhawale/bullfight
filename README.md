@@ -25,7 +25,7 @@ A full-stack mobile card game for Android & iOS — featuring Bull Fight (Niu Ni
 ### 💎 Economy
 - **VIP System** — tiered VIP levels with daily rewards
 - **Leaderboard** — global chip-based rankings
-- **Store** — chip packages
+- **Free rewards** — earned chip packages; no purchases, billing SDK or paid VIP subscriptions
 
 ## Architecture
 
@@ -209,7 +209,74 @@ npm install
 npx expo start
 ```
 
+### Authentication and device preferences
+
+Copy `mobile/.env.example` to `mobile/.env`. Set `EXPO_PUBLIC_API_URL` to the
+backend **HTTPS origin**, without `/api`. Production builds fail closed at
+sign-in if it is missing; development defaults to the Expo LAN host or emulator.
+Restart Metro with `--clear`, or export with `--clear`, after changing build-time
+environment values.
+
+- Guests receive persisted backend accounts and real sessions, not local mock
+  users. Guest progress depends on retaining the session; there is no guest
+  account-recovery or conversion flow yet.
+- Generate two independent production JWT secrets of at least 32 characters,
+  for example with `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`.
+  Set both server JWT variables; never expose them in Expo configuration.
+- Google: configure Android package `com.bullfight.game` and signing-certificate
+  fingerprints in Google Cloud. Put the **Web/server client ID** in
+  `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` and the server's `GOOGLE_CLIENT_IDS`
+  allowlist. Register the web redirect origin for web testing. iOS additionally
+  needs its client ID and reversed URL scheme in the corresponding public
+  variables.
+- Facebook: Android uses the native SDK. Configure the package, signing key
+  hashes, Meta app ID and public SDK client token. The matching app secret is
+  **server-only**. Automatic app-event logging, advertiser-ID collection and
+  SDK auto-initialization are disabled. Facebook login is not enabled on web
+  or iOS; iOS Limited Login requires separate verified OIDC/nonce integration.
+- Apple: enable Sign in with Apple for `com.bullfight.game`. The backend verifies
+  Apple's signature, issuer, audience and expiry.
+- Native social SDKs require a new development/release build, not Expo Go.
+  Missing provider configuration disables the affected controls honestly.
+- Native sessions use device-only SecureStore. Web sessions remain in memory
+  and intentionally sign out on reload. Refresh tokens rotate atomically and
+  are stored hashed on the server; logout revokes the session and disconnects
+  its sockets. A socket renews only its existing identity/session during play.
+  An offline logout cannot guarantee immediate server-side revocation.
+- This auth update invalidates old tokens. Password login preserves legacy
+  accounts. Legacy provider accounts require operator-assisted ownership
+  verification before migration: the previous implementation did not retain a
+  trustworthy verified provider subject. Do not automatically link accounts by
+  email or trust old unsigned Apple identity fields. Matching legacy accounts
+  are blocked for recovery rather than silently replaced with empty progress.
+- Sound/music settings persist on device and control original bundled audio.
+  Music starts off. Daily reward reminders are local, opt-in and scheduled for
+  around 6 PM device time, subject to OS delivery rules. They require permission;
+  they are not remote push notifications and are unsupported on web.
+
+### Validation and release limitations
+
+Run `npm test -- --runInBand`, `npm run build` and `npm run lint` in `server`.
+In `mobile`, run `npx tsc --noEmit` and
+`node ..\server\node_modules\jest\bin\jest.js --config jest.config.cjs --runInBand`
+after installing server development dependencies. The client tests reuse the
+monorepo server's Jest installation.
+
+Expo web/Android exports validate JavaScript and assets, **not** a signed native
+bundle or Play Store readiness. Before release, test real provider credentials,
+audio, reminders and account switching on physical devices; produce a signed
+AAB; complete account-deletion, privacy policy and Play Console/Data Safety
+requirements. Do not add a billing SDK: this is a free virtual-chip game.
+
 ### Deploy Azure Infrastructure
+
+The current template is **not production-ready**: provide strong JWT secrets,
+correct the `data` partition key to `/userId`, provision the `bullfight` container,
+and limit the authoritative in-memory server to one replica before deployment.
+Session-revocation broadcasts and game state are process-local. Multiple nodes
+need shared state/backplane and revocation handling. Hosting can incur Azure
+charges even though the game is free. No Azure resources are deployed by local
+validation.
 ```bash
 az login
 az deployment group create \

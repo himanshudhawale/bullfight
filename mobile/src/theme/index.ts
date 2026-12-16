@@ -70,8 +70,8 @@ export const colors = {
 
   // Text
   text: '#F0F6FC',
-  textSecondary: '#8B949E',
-  textMuted: '#484F58',
+  textSecondary: '#ABB6C7',
+  textMuted: '#929DAF',
 
   // Accents
   red: '#FF4444',

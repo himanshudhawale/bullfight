@@ -527,7 +527,7 @@ const $ = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: colors.borderGold,
-    ...shadows.gold,
+    ...shadows.card,
   },
   jackpotGradient: {
     paddingVertical: spacing.md,
@@ -644,7 +644,7 @@ const $ = StyleSheet.create({
     borderRadius: borderRadius.full,
     alignItems: 'center',
     justifyContent: 'center',
-    ...shadows.gold,
+    ...shadows.card,
   },
   spinBtnText: {
     fontSize: fs(20),
@@ -740,7 +740,7 @@ const $ = StyleSheet.create({
     overflow: 'hidden',
     borderWidth: 1,
     borderColor: colors.borderGold,
-    ...shadows.gold,
+    ...shadows.card,
   },
   modalGradient: {
     paddingVertical: spacing.xl,

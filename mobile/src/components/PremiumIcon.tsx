@@ -1,6 +1,7 @@
 import React from 'react';
 import { View, Text, Image, StyleSheet, Platform } from 'react-native';
 import { colors, wp } from '../theme';
+import { Feather } from '@expo/vector-icons';
 
 const BULL_LOGO = require('../../assets/game/bull_logo.png');
 const GOLD_COIN = require('../../assets/game/gold_coin.png');
@@ -85,6 +86,17 @@ interface PremiumIconProps {
 }
 
 export default function PremiumIcon({ name, size = 18, style }: PremiumIconProps) {
+  const vectorNames: Record<string, React.ComponentProps<typeof Feather>['name']> = {
+    coin: 'database', chips: 'database', crown: 'award', diamond: 'hexagon', trophy: 'award',
+    star: 'star', fire: 'zap', bolt: 'zap', target: 'target', play: 'play', chart: 'bar-chart-2',
+    sparkle: 'star', card: 'layers', house: 'home', table: 'grid', frame: 'square', pair: 'grid',
+    users: 'users', chat: 'message-circle', add: 'plus', check: 'check', cross: 'x', eye: 'eye',
+    sword: 'crosshair', search: 'search', inbox: 'inbox', gift: 'gift', settings: 'settings',
+    lock: 'lock', user: 'user', mail: 'mail', sound: 'volume-2', music: 'music', bell: 'bell',
+    flame: 'zap', clock: 'clock', shield: 'shield', vip_star: 'star',
+  };
+  if (vectorNames[name]) return <Feather name={vectorNames[name]} size={size}
+    color={ICON_MAP[name]?.color ?? '#D8BF83'} style={style} />;
   // Asset-based icon
   if (ASSET_ICONS[name]) {
     return (
@@ -106,22 +118,10 @@ export default function PremiumIcon({ name, size = 18, style }: PremiumIconProps
 
   return (
     <View style={[s.wrap, { width: size, height: size }, style]}>
-      <View style={[s.glow, {
-        width: size * 1.4,
-        height: size * 1.4,
-        borderRadius: size * 0.7,
-        backgroundColor: icon.glow,
-        ...Platform.select({
-          web: { boxShadow: `0 0 ${size * 0.5}px ${size * 0.2}px ${icon.glow}` } as any,
-        }),
-      }]} />
       <Text
         style={[s.symbol, {
           fontSize: size * 0.75,
           color: icon.color,
-          textShadowColor: icon.glow,
-          textShadowOffset: { width: 0, height: 0 },
-          textShadowRadius: 6,
         }]}
       >
         {icon.symbol}

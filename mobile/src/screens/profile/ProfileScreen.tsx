@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,7 @@ import {
   Easing,
   Platform,
   Dimensions,
+  Modal,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useNavigation } from '@react-navigation/native';
@@ -17,6 +18,7 @@ import { colors, gradients, shadows, wp, hp, fs, borderRadius } from '../../them
 import { useAuthStore } from '../../stores/authStore';
 import GradientButton from '../../components/GradientButton';
 import PremiumIcon from '../../components/PremiumIcon';
+import { VIP_LEVELS } from '../../../../shared/types';
 
 const BG_LOBBY = require('../../../assets/game/bg_lobby_main.png');
 const GOLD_COIN = require('../../../assets/game/gold_coin.png');
@@ -24,21 +26,12 @@ const ADD_CHIPS = require('../../../assets/game/icon_add_chips.png');
 const { width: SW } = Dimensions.get('window');
 
 // ─── VIP Tiers ───
-const VIP_TIERS = [
-  { level: 1, name: 'Bronze', color: '#CD7F32', icon: 'medal3', xp: 0 },
-  { level: 2, name: 'Silver', color: '#C0C0C0', icon: 'medal2', xp: 5_000 },
-  { level: 3, name: 'Gold', color: '#FFD700', icon: 'medal1', xp: 25_000 },
-  { level: 4, name: 'Platinum', color: '#E5E4E2', icon: 'diamond', xp: 100_000 },
-  { level: 5, name: 'Diamond', color: '#B9F2FF', icon: 'crown', xp: 500_000 },
-];
+const VIP_TIERS = VIP_LEVELS.map(tier => ({ ...tier, xp: tier.xpRequired,
+  color: ['#CD7F32', '#C0C0C0', '#E0C279', '#E5E4E2', '#B9F2FF'][Math.min(tier.level, 4)], icon: 'award' }));
 
 // ─── VIP Next-tier perks preview ───
-const NEXT_TIER_PERKS: Record<number, string> = {
-  2: 'Unlock Silver badge & 1.2x bonus',
-  3: 'Unlock Gold badge & priority tables',
-  4: 'Unlock Platinum badge & 1.6x bonus',
-  5: 'Unlock Diamond badge & 1.8x bonus',
-};
+const NEXT_TIER_PERKS: Record<number, string> = Object.fromEntries(VIP_LEVELS.map(tier =>
+  [tier.level, `${tier.dailyBonus.toLocaleString()} daily VIP chips; ${tier.rakeback}% rakeback`]));
 
 // ─── Format helpers ───
 function fmtChips(n: number): string {
@@ -97,10 +90,12 @@ export default function ProfileScreen() {
   const { user, logout } = useAuthStore();
   const nav = useNavigation<any>();
 
-  const vipLevel = user?.vipLevel || 1;
-  const tier = VIP_TIERS[Math.min(vipLevel, 5) - 1];
-  const nextTier = vipLevel < 5 ? VIP_TIERS[vipLevel] : null;
-  const xpProgress = nextTier ? Math.min((user?.vipXp || 0) / nextTier.xp, 1) : 1;
+  const [showTiers, setShowTiers] = useState(false);
+  const vipLevel = user?.vipLevel ?? 0;
+  const tier = VIP_TIERS[vipLevel] ?? VIP_TIERS[0];
+  const nextTier = VIP_TIERS[vipLevel + 1] ?? null;
+  const xpProgress = nextTier ? Math.min(1, Math.max(0,
+    ((user?.vipXp ?? 0) - tier.xp) / (nextTier.xp - tier.xp))) : 1;
   const winRate = user?.gamesPlayed ? Math.round((user.gamesWon / user.gamesPlayed) * 100) : 0;
   const chips = user?.chips || 0;
   const biggestWin = (user as any)?.biggestWin || 0;
@@ -339,7 +334,7 @@ export default function ProfileScreen() {
               <TouchableOpacity
                 style={s.viewTiersLink}
                 activeOpacity={0.6}
-                onPress={() => nav.navigate('Store' as any, { tab: 'vip' })}
+                onPress={() => setShowTiers(true)}
               >
                 <Text style={s.viewTiersText}>View All Tiers →</Text>
               </TouchableOpacity>
@@ -377,6 +372,19 @@ export default function ProfileScreen() {
 
         <View style={{ height: hp(80) }} />
       </ScrollView>
+      <Modal visible={showTiers} transparent animationType="fade" onRequestClose={() => setShowTiers(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 24 }}>
+          <View style={{ maxHeight: '85%', padding: 20, borderRadius: 16, backgroundColor: '#1A2434' }}>
+            <Text style={{ color: colors.text, fontSize: 20, fontWeight: '700', marginBottom: 16 }}>VIP tiers earned through play</Text>
+            <ScrollView>{VIP_LEVELS.map(tier => <View key={tier.level} style={{ marginBottom: 18 }}>
+              <Text style={{ color: colors.text, fontWeight: '700' }}>{tier.name} - {tier.xpRequired.toLocaleString()} XP</Text>
+              <Text style={{ color: colors.textSecondary, marginTop: 6 }}>
+                {tier.dailyBonus.toLocaleString()} daily chips; {tier.rakeback}% rakeback</Text>
+            </View>)}</ScrollView>
+            <GradientButton title="Close" onPress={() => setShowTiers(false)} />
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

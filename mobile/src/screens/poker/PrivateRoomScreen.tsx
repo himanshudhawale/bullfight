@@ -9,20 +9,11 @@ import PremiumIcon from '../../components/PremiumIcon';
 import { socketService } from '../../services/socket';
 import { useAuthStore } from '../../stores/authStore';
 import { api } from '../../services/api';
+import type { Card, PokerTableState, PrivateRoomConfig, PrivateRoomInfo } from '../../../../shared/types';
 
 const { width: SCREEN_W } = Dimensions.get('window');
 
 // ─── Types ──────────────────────────────────────────────────────────────────
-interface RoomConfig {
-  name: string;
-  blinds: string;
-  maxPlayers: number;
-  minBuyIn: number;
-  maxBuyIn: number;
-  password?: string;
-  minVipLevel: number;
-}
-
 interface RoomInfo {
   id: string;
   name: string;
@@ -91,7 +82,10 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
   const [joinPassword, setJoinPassword] = useState('');
 
   // In-room state
-  const [roomState, setRoomState] = useState<RoomState | null>(null);
+  const [tableState, setTableState] = useState<PokerTableState | null>(null);
+  const [roomInfo, setRoomInfo] = useState<PrivateRoomInfo | null>(null);
+  const joinedRoom = useRef<{ roomId: string; password?: string } | null>(null);
+  const roomState = tableState && roomInfo ? toRoomState(tableState, roomInfo, user?.id) : null;
   const [raiseAmount, setRaiseAmount] = useState(0);
   const [showInvite, setShowInvite] = useState(false);
   const [friends, setFriends] = useState<Friend[]>([]);
@@ -108,7 +102,24 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
 
   // ── Socket listeners ────────────────────────────────────────────────────
   useEffect(() => {
-    const handleUpdate = (state: RoomState) => setRoomState(state);
+    let mounted = true;
+    const handleUpdate = (state: PokerTableState) => {
+      if (state.tableId === joinedRoom.current?.roomId) setTableState(state);
+    };
+    const handleClosed = ({ roomId }: { roomId: string }) => {
+      if (roomId !== joinedRoom.current?.roomId) return;
+      joinedRoom.current = null;
+      setRoomInfo(null);
+      setTableState(null);
+      fetchRooms();
+      Alert.alert('Room closed', 'The host has closed this room.');
+    };
+    const handleError = ({ message }: { message: string }) => Alert.alert('Private room', message);
+    const handleReconnect = () => {
+      const current = joinedRoom.current;
+      if (current) joinRoom(current.roomId, current.password);
+      else fetchRooms();
+    };
     const handleInvite = ({ roomId, roomName, inviterName }: any) => {
       Alert.alert('Room Invite', `${inviterName} invited you to "${roomName}"`, [
         { text: 'Decline', style: 'cancel' },
@@ -116,64 +127,98 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
       ]);
     };
 
-    socketService.on('private_room:update', handleUpdate);
-    socketService.on('private_room:invited', handleInvite);
+    socketService.connect().then(() => {
+      if (!mounted) return;
+      socketService.on('poker:table_state', handleUpdate);
+      socketService.on('private_room:closed', handleClosed);
+      socketService.on('private_room:invited', handleInvite);
+      socketService.on('connect', handleReconnect);
+      socketService.on('error', handleError);
+      fetchRooms();
+      if (autoJoinRoomId) joinRoom(autoJoinRoomId);
+    }).catch(() => {
+      if (mounted) Alert.alert('Connection failed', 'Could not load private rooms. Pull down to retry.');
+    });
     return () => {
-      socketService.off('private_room:update', handleUpdate);
+      mounted = false;
+      socketService.off('poker:table_state', handleUpdate);
+      socketService.off('private_room:closed', handleClosed);
       socketService.off('private_room:invited', handleInvite);
+      socketService.off('connect', handleReconnect);
+      socketService.off('error', handleError);
+      if (joinedRoom.current) socketService.leavePrivateRoom(joinedRoom.current.roomId);
+      joinedRoom.current = null;
     };
-  }, []);
-
-  useEffect(() => {
-    fetchRooms();
-    if (autoJoinRoomId) joinRoom(autoJoinRoomId);
   }, [autoJoinRoomId]);
 
   // ── Actions ─────────────────────────────────────────────────────────────
   const fetchRooms = useCallback(() => {
     setRefreshing(true);
-    socketService.emit('private_room:list', {}, (res: any) => {
-      if (res?.rooms) setRooms(res.rooms);
+    socketService.listPrivateRooms((res: { ok: boolean; rooms?: PrivateRoomInfo[]; error?: string }) => {
+      if (res.rooms) setRooms(res.rooms.map(room => ({
+        id: room.roomId, name: room.name, hostName: room.ownerName,
+        players: room.playerCount, maxPlayers: room.maxSeats,
+        blinds: `${formatChips(room.config.smallBlind)}/${formatChips(room.config.bigBlind)}`,
+        hasPassword: room.hasPassword,
+      })));
+      if (!res.ok) Alert.alert('Private rooms', res.error || 'Could not load rooms.');
       setRefreshing(false);
     });
   }, []);
 
   const joinRoom = useCallback((roomId: string, password?: string) => {
-    socketService.emit('private_room:join', { roomId, password }, (res: any) => {
-      if (res?.error) {
-        Alert.alert('Error', res.error);
+    if (joinedRoom.current && joinedRoom.current.roomId !== roomId) {
+      Alert.alert('Leave your room first', 'Finish leaving your current room before joining another.');
+      return;
+    }
+    joinedRoom.current = { roomId, password };
+    socketService.joinPrivateRoom(roomId, password, (res: any) => {
+      if (!res?.ok || !res.roomInfo) {
+        joinedRoom.current = null;
+        setRoomInfo(null);
+        setTableState(null);
+        Alert.alert('Could not join', res?.error || 'Please try again.');
+        return;
       }
+      setRoomInfo(res.roomInfo);
+      if (res.spectating) Alert.alert('Spectating', 'You can watch this table. A seat and enough free chips are required to play.');
     });
   }, []);
 
   const leaveRoom = useCallback(() => {
     if (!roomState) return;
-    socketService.emit('private_room:leave', { roomId: roomState.roomId });
-    setRoomState(null);
-  }, [roomState]);
+    socketService.leavePrivateRoom(roomState.roomId);
+    joinedRoom.current = null;
+    setRoomInfo(null);
+    setTableState(null);
+    fetchRooms();
+  }, [roomState, fetchRooms]);
 
   const performAction = useCallback((action: string, amount?: number) => {
     if (!roomState) return;
-    socketService.emit('private_room:action', { roomId: roomState.roomId, action, amount });
+    socketService.privateRoomAction(roomState.roomId, action, amount);
   }, [roomState]);
 
   const createRoom = useCallback(() => {
-    const config: RoomConfig = {
+    const [smallBlind, bigBlind] = formBlinds.split('/').map(parseBlind);
+    const config: PrivateRoomConfig = {
       name: formName.trim(),
-      blinds: formBlinds,
-      maxPlayers: formMaxPlayers,
-      minBuyIn: parseInt(formMinBuy, 10) || 10000,
-      maxBuyIn: parseInt(formMaxBuy, 10) || 100000,
+      smallBlind,
+      bigBlind,
+      maxSeats: formMaxPlayers,
+      minBuyIn: Number(formMinBuy),
+      maxBuyIn: Number(formMaxBuy),
       password: formUsePassword ? formPassword : undefined,
-      minVipLevel: formMinVip,
+      vipLevelRequired: formMinVip,
     };
     if (!config.name) return Alert.alert('Error', 'Room name is required');
-    socketService.emit('private_room:create', config, (res: any) => {
-      if (res?.error) return Alert.alert('Error', res.error);
+    socketService.createPrivateRoom(config, (res: any) => {
+      if (!res?.ok) return Alert.alert('Error', res?.error || 'Could not create room.');
       setShowCreate(false);
       resetForm();
+      joinRoom(res.roomId);
     });
-  }, [formName, formBlinds, formMaxPlayers, formMinBuy, formMaxBuy, formPassword, formUsePassword, formMinVip]);
+  }, [formName, formBlinds, formMaxPlayers, formMinBuy, formMaxBuy, formPassword, formUsePassword, formMinVip, joinRoom]);
 
   const resetForm = () => {
     setFormName(''); setFormBlinds(BLINDS_OPTIONS[0]); setFormMaxPlayers(6);
@@ -183,15 +228,19 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
 
   const loadFriends = useCallback(async () => {
     try {
-      const res = await api.getFriends();
-      setFriends(res?.friends ?? []);
+      const res = await api.getFriendsList();
+      setFriends(res.map((friend: { userId: string; displayName: string }) => ({
+        id: friend.userId, displayName: friend.displayName,
+      })));
     } catch { setFriends([]); }
   }, []);
 
   const inviteFriend = useCallback((friendId: string) => {
     if (!roomState) return;
-    socketService.emit('private_room:invite', { roomId: roomState.roomId, friendId });
-    setShowInvite(false);
+    socketService.inviteToPrivateRoom(roomState.roomId, friendId, (res: any) => {
+      if (!res?.ok) Alert.alert('Invite failed', res?.error || 'Please try again.');
+      else setShowInvite(false);
+    });
   }, [roomState]);
 
   // ── Room List View ──────────────────────────────────────────────────────
@@ -199,6 +248,9 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
     return (
       <View style={s.container}>
         <View style={s.header}>
+          <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" accessibilityLabel="Back" style={{ minWidth: 44, minHeight: 44, justifyContent: 'center' }}>
+            <Text style={{ color: colors.text, fontSize: fs(24) }}>{'\u2039'}</Text>
+          </TouchableOpacity>
           <PremiumIcon name="lock" size={fs(22)} />
           <Text style={s.headerTitle}>Private Rooms</Text>
         </View>
@@ -210,7 +262,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={fetchRooms} tintColor={colors.gold} />}
           ListEmptyComponent={<Text style={s.emptyText}>No active rooms</Text>}
           renderItem={({ item }) => (
-            <View style={[s.card, glassStyle]}>
+            <View style={[s.card, glassStyle.card]}>
               <View style={s.cardRow}>
                 <Text style={s.roomName}>{item.name}</Text>
                 {item.hasPassword && <PremiumIcon name="lock" size={fs(14)} />}
@@ -230,7 +282,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
                   }
                 }}
               >
-                <LinearGradient colors={gradients.gold} style={s.joinGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
+                <LinearGradient colors={gradients.goldButton as [string, string, ...string[]]} style={s.joinGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
                   <Text style={s.joinText}>Join</Text>
                 </LinearGradient>
               </TouchableOpacity>
@@ -240,7 +292,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
 
         {/* Floating Create Button */}
         <TouchableOpacity style={s.fab} onPress={() => setShowCreate(true)}>
-          <LinearGradient colors={gradients.gold} style={s.fabGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
+          <LinearGradient colors={gradients.goldButton as [string, string, ...string[]]} style={s.fabGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
             <Text style={s.fabText}>+ Create Room</Text>
           </LinearGradient>
         </TouchableOpacity>
@@ -248,7 +300,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
         {/* Password Prompt */}
         <Modal visible={!!passwordPrompt} transparent animationType="fade">
           <View style={s.overlay}>
-            <View style={[s.modalCard, glassStyle]}>
+            <View style={[s.modalCard, glassStyle.card]}>
               <Text style={s.modalTitle}>Enter Password</Text>
               <TextInput
                 style={s.input}
@@ -268,7 +320,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
                     setPasswordPrompt(null);
                   }}
                 >
-                  <LinearGradient colors={gradients.gold} style={s.modalGoldBtn} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
+                  <LinearGradient colors={gradients.goldButton as [string, string, ...string[]]} style={s.modalGoldBtn} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
                     <Text style={s.joinText}>Join</Text>
                   </LinearGradient>
                 </TouchableOpacity>
@@ -368,7 +420,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
           onPress={() => performAction('raise', raiseAmount || roomState.minRaise)}
           disabled={!isMyTurn}
         >
-          <LinearGradient colors={gradients.gold} style={s.raiseBtnGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
+          <LinearGradient colors={gradients.goldButton as [string, string, ...string[]]} style={s.raiseBtnGrad} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
             <Text style={s.actionBtnText}>Raise {formatChips(raiseAmount || roomState.minRaise)}</Text>
           </LinearGradient>
         </TouchableOpacity>
@@ -391,9 +443,9 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
       )}
 
       {/* Invite Modal */}
-      <Modal visible={showInvite} transparent animationType="slide">
+      <Modal key="invite-friend" visible={showInvite} transparent animationType="slide" onRequestClose={() => setShowInvite(false)}>
         <View style={s.overlay}>
-          <View style={[s.modalCard, glassStyle, { maxHeight: hp(400) }]}>
+          <View style={[s.modalCard, glassStyle.card, { maxHeight: hp(400) }]}>
             <Text style={s.modalTitle}>Invite Friend</Text>
             <FlatList
               data={friends}
@@ -418,20 +470,25 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
   // ── Create Modal Renderer ───────────────────────────────────────────────
   function renderCreateModal() {
     return (
-      <Modal visible={showCreate} transparent animationType="slide">
+      <Modal key="create-room" visible={showCreate} transparent animationType="slide" onRequestClose={() => setShowCreate(false)}>
         <View style={s.overlay}>
           <ScrollView contentContainerStyle={s.createScroll}>
-            <View style={[s.modalCard, glassStyle]}>
+            <View style={[s.modalCard, glassStyle.card]}>
               <Text style={s.modalTitle}>Create Room</Text>
 
               <Text style={s.label}>Room Name</Text>
-              <TextInput style={s.input} value={formName} onChangeText={setFormName}
+              <TextInput style={s.input} value={formName} onChangeText={setFormName} maxLength={30}
                 placeholder="My Room" placeholderTextColor={colors.textSecondary} />
 
               <Text style={s.label}>Blinds</Text>
               <View style={s.chipRow}>
                 {BLINDS_OPTIONS.map((b) => (
-                  <TouchableOpacity key={b} style={[s.chip, formBlinds === b && s.chipActive]} onPress={() => setFormBlinds(b)}>
+                  <TouchableOpacity key={b} style={[s.chip, formBlinds === b && s.chipActive]} onPress={() => {
+                    setFormBlinds(b);
+                    const bigBlind = parseBlind(b.split('/')[1]);
+                    setFormMinBuy(String(bigBlind * 10));
+                    setFormMaxBuy(String(bigBlind * 100));
+                  }}>
                     <Text style={[s.chipText, formBlinds === b && s.chipTextActive]}>{b}</Text>
                   </TouchableOpacity>
                 ))}
@@ -475,7 +532,7 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
               </View>
 
               <TouchableOpacity onPress={createRoom} style={{ marginTop: spacing.md }}>
-                <LinearGradient colors={gradients.gold} style={s.modalGoldBtn} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
+                <LinearGradient colors={gradients.goldButton as [string, string, ...string[]]} style={s.modalGoldBtn} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}>
                   <Text style={s.joinText}>Create</Text>
                 </LinearGradient>
               </TouchableOpacity>
@@ -491,6 +548,33 @@ export default function PrivateRoomScreen({ route, navigation }: any) {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
+function parseBlind(value: string): number {
+  return value.endsWith('K') ? Number(value.slice(0, -1)) * 1000 : Number(value);
+}
+
+function toRoomState(state: PokerTableState, info: PrivateRoomInfo, userId?: string): RoomState {
+  const cardLabel = (card: Card) => card.rank + ({ hearts: '\u2665', diamonds: '\u2666', clubs: '\u2663', spades: '\u2660' })[card.suit];
+  const mine = state.seats.find(seat => seat.userId === userId);
+  const maxBet = Math.max(0, ...state.seats.map(seat => seat.currentBet));
+  return {
+    roomId: info.roomId, roomName: info.name, hostId: info.ownerId,
+    blinds: `${formatChips(info.config.smallBlind)}/${formatChips(info.config.bigBlind)}`,
+    players: state.seats.filter(seat => seat.userId).map(seat => ({
+      id: seat.userId!, displayName: seat.displayName, chips: seat.chips,
+      cards: seat.holeCards?.map(cardLabel) ?? ['?', '?'],
+      seatIndex: seat.seatIndex, isFolded: seat.folded,
+      isDealer: seat.seatIndex === state.dealerSeat, currentBet: seat.currentBet,
+    })),
+    communityCards: state.communityCards.map(cardLabel),
+    pot: state.pots.reduce((sum, pot) => sum + pot.amount, 0),
+    currentTurn: state.seats[state.activeSeat]?.userId ?? null,
+    myCards: mine?.holeCards?.map(cardLabel) ?? [],
+    minRaise: state.minRaise,
+    callAmount: Math.max(0, maxBet - (mine?.currentBet ?? 0)),
+    phase: state.phase,
+  };
+}
+
 function formatChips(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}K`;
@@ -504,34 +588,34 @@ const s = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
     paddingHorizontal: spacing.lg, paddingTop: hp(50), paddingBottom: spacing.md,
   },
-  headerTitle: { color: colors.textPrimary, fontSize: fs(22), fontWeight: '700' },
+  headerTitle: { color: colors.text, fontSize: fs(22), fontWeight: '700' },
 
   listContent: { padding: spacing.md, paddingBottom: hp(100) },
   emptyText: { color: colors.textSecondary, textAlign: 'center', marginTop: hp(40), fontSize: fs(14) },
 
   card: {
-    ...shadows.medium, borderRadius: borderRadius.lg, padding: spacing.md, marginBottom: spacing.md,
+    ...shadows.card, borderRadius: borderRadius.lg, padding: spacing.md, marginBottom: spacing.md,
   },
   cardRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  roomName: { color: colors.textPrimary, fontSize: fs(16), fontWeight: '600' },
+  roomName: { color: colors.text, fontSize: fs(16), fontWeight: '600' },
   cardSub: { color: colors.textSecondary, fontSize: fs(12), marginTop: hp(2) },
   joinBtn: { alignSelf: 'flex-end', marginTop: spacing.sm },
   joinGrad: { paddingHorizontal: wp(20), paddingVertical: hp(8), borderRadius: borderRadius.md },
   joinText: { color: colors.background, fontWeight: '700', fontSize: fs(14), textAlign: 'center' },
 
   fab: { position: 'absolute', bottom: hp(30), alignSelf: 'center' },
-  fabGrad: { paddingHorizontal: wp(28), paddingVertical: hp(14), borderRadius: borderRadius.full, ...shadows.strong },
+  fabGrad: { paddingHorizontal: wp(28), paddingVertical: hp(14), borderRadius: borderRadius.full, ...shadows.button },
   fabText: { color: colors.background, fontWeight: '700', fontSize: fs(15) },
 
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', alignItems: 'center' },
   modalCard: { width: SCREEN_W * 0.88, borderRadius: borderRadius.xl, padding: spacing.lg },
-  modalTitle: { color: colors.textPrimary, fontSize: fs(18), fontWeight: '700', marginBottom: spacing.md, textAlign: 'center' },
+  modalTitle: { color: colors.text, fontSize: fs(18), fontWeight: '700', marginBottom: spacing.md, textAlign: 'center' },
   modalBtnRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: spacing.md },
   modalGoldBtn: { paddingHorizontal: wp(30), paddingVertical: hp(12), borderRadius: borderRadius.md },
 
   input: {
     backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: borderRadius.md,
-    padding: spacing.sm, color: colors.textPrimary, fontSize: fs(14), marginBottom: spacing.sm,
+    padding: spacing.sm, color: colors.text, fontSize: fs(14), marginBottom: spacing.sm,
   },
   label: { color: colors.textSecondary, fontSize: fs(12), marginBottom: hp(4), marginTop: spacing.sm },
   cancelBtn: { alignSelf: 'center', marginTop: spacing.md, paddingVertical: hp(8) },
@@ -564,11 +648,11 @@ const s = StyleSheet.create({
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingHorizontal: spacing.lg, paddingTop: hp(50), paddingBottom: spacing.sm,
   },
-  roomHeaderName: { color: colors.textPrimary, fontSize: fs(18), fontWeight: '700' },
+  roomHeaderName: { color: colors.text, fontSize: fs(18), fontWeight: '700' },
   roomHeaderSub: { color: colors.textSecondary, fontSize: fs(12) },
   roomHeaderRight: { flexDirection: 'row', gap: spacing.sm },
   inviteBtn: { backgroundColor: 'rgba(255,255,255,0.1)', paddingHorizontal: wp(12), paddingVertical: hp(6), borderRadius: borderRadius.md },
-  inviteBtnText: { color: colors.textPrimary, fontSize: fs(12) },
+  inviteBtnText: { color: colors.text, fontSize: fs(12) },
   leaveBtn: { backgroundColor: 'rgba(255,60,60,0.2)', paddingHorizontal: wp(12), paddingVertical: hp(6), borderRadius: borderRadius.md },
   leaveBtnText: { color: '#FF5252', fontSize: fs(12), fontWeight: '600' },
 
@@ -584,7 +668,7 @@ const s = StyleSheet.create({
     width: wp(36), height: hp(50), borderRadius: borderRadius.sm,
     backgroundColor: 'rgba(255,255,255,0.12)', justifyContent: 'center', alignItems: 'center',
   },
-  cardLabel: { color: colors.textPrimary, fontSize: fs(14), fontWeight: '600' },
+  cardLabel: { color: colors.text, fontSize: fs(14), fontWeight: '600' },
   potText: { color: colors.gold, fontSize: fs(14), fontWeight: '700', marginTop: spacing.xs },
 
   seat: { position: 'absolute', alignItems: 'center', width: wp(64) },
@@ -595,15 +679,15 @@ const s = StyleSheet.create({
   },
   seatBubbleMe: { borderColor: colors.gold },
   seatFolded: { opacity: 0.4 },
-  seatName: { color: colors.textPrimary, fontSize: fs(10), fontWeight: '600' },
+  seatName: { color: colors.text, fontSize: fs(10), fontWeight: '600' },
   seatChips: { color: colors.gold, fontSize: fs(9) },
   seatCards: { flexDirection: 'row', marginTop: hp(2), gap: wp(2) },
   miniCard: {
-    width: wp(22), height: hp(30), borderRadius: borderRadius.xs,
+    width: wp(22), height: hp(30), borderRadius: borderRadius.sm,
     backgroundColor: 'rgba(255,255,255,0.12)', justifyContent: 'center', alignItems: 'center',
   },
   miniCardHidden: { backgroundColor: 'rgba(130,70,180,0.3)' },
-  miniCardText: { color: colors.textPrimary, fontSize: fs(10), fontWeight: '700' },
+  miniCardText: { color: colors.text, fontSize: fs(10), fontWeight: '700' },
   dealerBadge: {
     position: 'absolute', top: -hp(4), right: -wp(2),
     width: wp(16), height: wp(16), borderRadius: wp(8),
@@ -617,7 +701,7 @@ const s = StyleSheet.create({
     paddingHorizontal: spacing.md, paddingBottom: hp(10),
   },
   actionBtn: { flex: 1, marginHorizontal: spacing.xs, borderRadius: borderRadius.md, overflow: 'hidden' },
-  actionBtnText: { color: colors.textPrimary, textAlign: 'center', fontWeight: '700', fontSize: fs(13), paddingVertical: hp(12) },
+  actionBtnText: { color: colors.text, textAlign: 'center', fontWeight: '700', fontSize: fs(13), paddingVertical: hp(12) },
   foldBtn: { backgroundColor: 'rgba(255,60,60,0.25)' },
   callBtn: { backgroundColor: 'rgba(255,255,255,0.1)' },
   raiseBtn: {},
@@ -631,13 +715,13 @@ const s = StyleSheet.create({
   raiseInput: {
     flex: 1, marginHorizontal: spacing.sm, backgroundColor: 'rgba(255,255,255,0.08)',
     borderRadius: borderRadius.md, paddingHorizontal: spacing.sm, paddingVertical: hp(6),
-    color: colors.textPrimary, fontSize: fs(14), textAlign: 'center',
+    color: colors.text, fontSize: fs(14), textAlign: 'center',
   },
 
   friendRow: {
     flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
     paddingVertical: spacing.sm, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.06)',
   },
-  friendName: { color: colors.textPrimary, fontSize: fs(14) },
+  friendName: { color: colors.text, fontSize: fs(14) },
   inviteTag: { color: colors.gold, fontSize: fs(12), fontWeight: '600' },
 });

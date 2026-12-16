@@ -1,33 +1,13 @@
 import axios, { AxiosInstance } from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
-import Constants from 'expo-constants';
+import { API_ORIGIN, assertApiConfigured } from './config';
+import { clearTokens, readTokens, saveTokens, sessionGeneration } from './sessionTokens';
 
-// Use the Expo dev server host IP so physical devices can reach the backend
-function getBaseUrl(): string {
-  if (!__DEV__) return 'https://bullfight-api.azurecontainerapps.io/api';
-
-  // Expo injects the dev machine's LAN IP via Constants.expoConfig.hostUri
-  const host = Constants.expoConfig?.hostUri?.split(':')[0];
-  if (host) return `http://${host}:3000/api`;
-
-  // Fallback for emulators
-  if (Platform.OS === 'android') return 'http://10.0.2.2:3000/api';
-  return 'http://localhost:3000/api';
-}
-
-const API_URL = getBaseUrl();
-
-if (!__DEV__ && API_URL.includes('localhost')) {
-  console.warn(
-    '⚠️  Production build is connecting to localhost! ' +
-    'This is almost certainly a misconfiguration. ' +
-    'Set the API URL to the production endpoint.'
-  );
-}
+const API_URL = `${API_ORIGIN}/api`;
+const sessionEndpoints = new Set(['/auth/signup', '/auth/login', '/auth/guest', '/auth/google', '/auth/apple', '/auth/facebook']);
 
 class ApiService {
   private client: AxiosInstance;
+  private refreshing: { generation: number; promise: Promise<string> } | null = null;
 
   constructor() {
     this.client = axios.create({
@@ -38,10 +18,14 @@ class ApiService {
 
     // Attach access token to every request
     this.client.interceptors.request.use(async (config) => {
-      const token = await AsyncStorage.getItem('accessToken');
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`;
+      const generation = (config as any)._sessionGeneration ?? sessionGeneration();
+      assertApiConfigured();
+      if (!sessionEndpoints.has(config.url || '')) {
+        const tokens = await readTokens();
+        if (tokens) config.headers.Authorization = `Bearer ${await this.getAccessToken()}`;
       }
+      if (generation !== sessionGeneration()) throw new Error('Session changed');
+      (config as any)._sessionGeneration = generation;
       return config;
     });
 
@@ -50,22 +34,16 @@ class ApiService {
       (response) => response,
       async (error) => {
         const originalRequest = error.config;
-        if (error.response?.status === 401 && !originalRequest._retry) {
+        if (error.response?.status === 401 && originalRequest && !originalRequest._retry &&
+            !sessionEndpoints.has(originalRequest.url || '') &&
+            originalRequest._sessionGeneration === sessionGeneration()) {
           originalRequest._retry = true;
           try {
-            const refreshToken = await AsyncStorage.getItem('refreshToken');
-            if (!refreshToken) throw new Error('No refresh token');
-
-            const { data } = await axios.post(`${API_URL}/auth/refresh`, { refreshToken });
-            await AsyncStorage.setItem('accessToken', data.accessToken);
-            await AsyncStorage.setItem('refreshToken', data.refreshToken);
-
-            originalRequest.headers.Authorization = `Bearer ${data.accessToken}`;
+            const accessToken = await this.refreshSession();
+            if (originalRequest._sessionGeneration !== sessionGeneration()) throw new Error('Session changed');
+            originalRequest.headers.Authorization = `Bearer ${accessToken}`;
             return this.client(originalRequest);
           } catch {
-            await AsyncStorage.removeItem('accessToken');
-            await AsyncStorage.removeItem('refreshToken');
-            // Will be caught by auth store to redirect to login
             throw error;
           }
         }
@@ -75,28 +53,77 @@ class ApiService {
   }
 
   // ---- Auth ----
-  async signup(email: string, password: string, displayName: string) {
-    const { data } = await this.client.post('/auth/signup', { email, password, displayName });
-    await this.storeTokens(data.tokens);
+  private async authenticate(path: string, payload: unknown) {
+    const generation = sessionGeneration();
+    const { data } = await this.client.post(path, payload, { _sessionGeneration: generation } as any);
+    if (!await saveTokens(data.tokens, generation)) throw new Error('Sign-in was cancelled');
     return data;
+  }
+
+  async getAccessToken(): Promise<string> {
+    const generation = sessionGeneration();
+    const tokens = await readTokens();
+    if (generation !== sessionGeneration()) throw new Error('Session changed');
+    if (!tokens) throw new Error('Please sign in to play online');
+    return tokens.expiresAt > Date.now() + 60_000 ? tokens.accessToken : this.refreshSession();
+  }
+
+  private refreshSession(): Promise<string> {
+    const generation = sessionGeneration();
+    if (this.refreshing?.generation === generation) return this.refreshing.promise;
+    const promise = (async () => {
+      try {
+        assertApiConfigured();
+        const tokens = await readTokens();
+        if (!tokens) throw new Error('No session');
+        const { data } = await axios.post(`${API_URL}/auth/refresh`, {
+          refreshToken: tokens.refreshToken,
+        }, { timeout: 10_000 });
+        if (!await saveTokens(data, generation)) throw new Error('Session changed');
+        return data.accessToken as string;
+      } catch (error: any) {
+        if (generation === sessionGeneration() && (!error.response || error.response.status === 401)) {
+          // A network outage is not proof that a session was revoked.
+          if (error.response?.status === 401) await clearTokens();
+        }
+        throw error;
+      } finally {
+        if (this.refreshing?.generation === generation) this.refreshing = null;
+      }
+    })();
+    this.refreshing = { generation, promise };
+    return promise;
+  }
+
+  async logout(accessToken: string) {
+    assertApiConfigured();
+    await axios.post(`${API_URL}/auth/logout`, {}, {
+      headers: { Authorization: `Bearer ${accessToken}` }, timeout: 10_000,
+    });
+  }
+
+  async guestLogin() {
+    return this.authenticate('/auth/guest', {});
+  }
+
+  async signup(email: string, password: string, displayName: string) {
+    return this.authenticate('/auth/signup', { email, password, displayName });
   }
 
   async login(email: string, password: string) {
-    const { data } = await this.client.post('/auth/login', { email, password });
-    await this.storeTokens(data.tokens);
-    return data;
+    return this.authenticate('/auth/login', { email, password });
   }
 
   async googleSignIn(idToken: string) {
-    const { data } = await this.client.post('/auth/google', { idToken });
-    await this.storeTokens(data.tokens);
-    return data;
+    return this.authenticate('/auth/google', { idToken });
   }
 
   async appleSignIn(idToken: string) {
-    const { data } = await this.client.post('/auth/apple', { idToken });
-    await this.storeTokens(data.tokens);
-    return data;
+    return this.authenticate('/auth/apple', { idToken });
+  }
+
+  async facebookSignIn(accessToken: string) {
+    return this.authenticate('/auth/facebook', { accessToken });
   }
 
   async getMe() {
@@ -178,7 +205,7 @@ class ApiService {
   }
 
   // ---- Leaderboard ----
-  async getLeaderboard(): Promise<Array<{ userId: string; displayName: string; chips: number; vipLevel: number }>> {
+  async getLeaderboard(): Promise<Array<{ userId: string; displayName: string; netChips: number; totalChips: number; vipLevel: number }>> {
     const { data } = await this.client.get('/game/leaderboard');
     return data;
   }
@@ -343,11 +370,6 @@ class ApiService {
     return data;
   }
 
-  // ---- Helpers ----
-  private async storeTokens(tokens: { accessToken: string; refreshToken: string }) {
-    await AsyncStorage.setItem('accessToken', tokens.accessToken);
-    await AsyncStorage.setItem('refreshToken', tokens.refreshToken);
-  }
 }
 
 export const api = new ApiService();

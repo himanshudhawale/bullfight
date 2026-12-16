@@ -1,9 +1,10 @@
 // privateRoomManager.ts
 
 import { Server as SocketIOServer, Socket } from 'socket.io';
+import { z } from 'zod';
 import { PokerTable } from './pokerTable';
 import { buyIn, saveChips, seatedElsewhere, seatPlayer } from './cashChips';
-import { PokerTierConfig, TableTier, PokerTableSummary } from '../../../../shared/types';
+import { PokerTierConfig, TableTier, PrivateRoomConfig, PrivateRoomInfo } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
 import { botDecision } from './botAI';
 
@@ -11,29 +12,18 @@ interface AuthSocket extends Socket {
   userId?: string;
 }
 
-export interface PrivateRoomConfig {
-  name: string;
-  smallBlind: number;
-  bigBlind: number;
-  minBuyIn: number;
-  maxBuyIn: number;
-  maxSeats: number;       // 2-9
-  password?: string;      // optional room password
-  vipLevelRequired?: number; // minimum VIP level to join
-}
+export type { PrivateRoomConfig, PrivateRoomInfo } from '../../../../shared/types';
 
-export interface PrivateRoomInfo {
-  roomId: string;
-  name: string;
-  ownerId: string;
-  ownerName: string;
-  config: PrivateRoomConfig;
-  playerCount: number;
-  maxSeats: number;
-  createdAt: string;
-  hasPassword: boolean;
-  invitedUserIds: string[];
-}
+const roomConfigSchema = z.object({
+  name: z.string().trim().min(1).max(30),
+  smallBlind: z.number().int().positive(),
+  bigBlind: z.number().int().positive(),
+  minBuyIn: z.number().int().positive(),
+  maxBuyIn: z.number().int().positive(),
+  maxSeats: z.number().int().min(2).max(9),
+  password: z.string().min(1).max(128).optional(),
+  vipLevelRequired: z.number().int().min(0).max(11).optional(),
+});
 
 export class PrivateRoomManager {
   private rooms = new Map<string, {
@@ -65,6 +55,12 @@ export class PrivateRoomManager {
 
     // ---- Create Room ----
     socket.on('private_room:create', async (config: PrivateRoomConfig, ack?: (res: any) => void) => {
+      const parsed = roomConfigSchema.safeParse(config);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid room configuration' });
+        return;
+      }
+      config = parsed.data;
       // Validate config
       if (!config.name || config.name.length > 30) {
         ack?.({ ok: false, error: 'Room name required (max 30 chars)' });
@@ -144,6 +140,14 @@ export class PrivateRoomManager {
       });
     });
 
+    socket.on('private_room:list', (_: unknown, ack?: (res: any) => void) => {
+      const rooms = [...this.rooms.entries()]
+        .filter(([, room]) => !room.password || room.ownerId === userId ||
+          room.invitedUserIds.has(userId) || room.table.seats.some(s => s?.userId === userId))
+        .map(([roomId]) => this._getRoomInfo(roomId)!);
+      ack?.({ ok: true, rooms });
+    });
+
     // ---- List My Rooms ----
     socket.on('private_room:list_mine', (_: any, ack?: (res: any) => void) => {
       const myRooms: PrivateRoomInfo[] = [];
@@ -185,11 +189,18 @@ export class PrivateRoomManager {
         try {
           const container = getContainer('users');
           const { resource: user } = await container.item(userId, userId).read();
-          if (user && (user.vipLevel || 1) < room.config.vipLevelRequired) {
+          if (user && (user.vipLevel ?? 0) < room.config.vipLevelRequired) {
             ack?.({ ok: false, error: `VIP level ${room.config.vipLevelRequired} required` });
             return;
           }
-        } catch { /* allow join on error */ }
+          if (!user) {
+            ack?.({ ok: false, error: 'Player account not found' });
+            return;
+          }
+        } catch {
+          ack?.({ ok: false, error: 'Could not verify VIP level. Please try again.' });
+          return;
+        }
       }
 
       if (seatedElsewhere(room.table, userId)) {
@@ -201,10 +212,10 @@ export class PrivateRoomManager {
       (socket as any)._privateRoomId = roomId;
 
       // Load chips and auto-sit
-        const chips = await this._loadUserChips(userId);
-        if (chips < room.config.minBuyIn && !room.table.seats.some(s => s?.userId === userId)) {
+      const chips = await this._loadUserChips(userId);
+      if (chips < room.config.minBuyIn && !room.table.seats.some(s => s?.userId === userId)) {
         // Spectate only
-        ack?.({ ok: true, spectating: true });
+        ack?.({ ok: true, spectating: true, roomInfo: this._getRoomInfo(roomId) });
         socket.emit('poker:table_state', room.table.getState(userId));
         return;
       }
@@ -213,14 +224,14 @@ export class PrivateRoomManager {
       const seatIdx = seatPlayer(room.table, userId, displayName, chips);
 
       if (seatIdx < 0) {
-        ack?.({ ok: true, spectating: true }); // table full
+        ack?.({ ok: true, spectating: true, roomInfo: this._getRoomInfo(roomId) }); // table full
         socket.emit('poker:table_state', room.table.getState(userId));
         return;
       }
 
       this._resetIdleTimer(roomId);
       this._broadcastTableState(room.table);
-      ack?.({ ok: true, seatIndex: seatIdx });
+      ack?.({ ok: true, seatIndex: seatIdx, roomInfo: this._getRoomInfo(roomId) });
     });
 
     // ---- Leave Room ----
@@ -380,12 +391,13 @@ export class PrivateRoomManager {
   private _getRoomInfo(roomId: string): PrivateRoomInfo | null {
     const room = this.rooms.get(roomId);
     if (!room) return null;
+    const { password: _, ...config } = room.config;
     return {
       roomId,
       name: room.config.name,
       ownerId: room.ownerId,
       ownerName: room.ownerName,
-      config: { ...room.config, password: undefined }, // don't expose password
+      config,
       playerCount: room.table.getPlayerCount(),
       maxSeats: room.config.maxSeats,
       createdAt: room.createdAt,
