@@ -136,6 +136,8 @@ function ChatModal({ visible, friend, onClose }: {
   visible: boolean; friend: Friend | null; onClose: () => void;
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sending, setSending] = useState(false);
+  const [chatError, setChatError] = useState('');
   const [text, setText] = useState('');
   const scrollRef = useRef<ScrollView>(null);
   const currentUser = useAuthStore((s) => s.user);
@@ -143,40 +145,48 @@ function ChatModal({ visible, friend, onClose }: {
   useEffect(() => {
     if (!visible || !friend) return;
     setMessages([]);
-    socketService.getChatHistory(friend.friendId);
-
-    const onHistory = (data: { messages: ChatMessage[] }) => {
-      setMessages(data.messages ?? []);
+    let active = true;
+    const refresh = () => {
+      setChatError('');
+      socketService.getChatHistory(friend.friendId);
+    };
+    const onHistory = (data: { withUserId: string; messages: ChatMessage[]; error?: string }) => {
+      if (data.withUserId !== friend.friendId) return;
+      if (data.error) { setChatError(data.error); return; }
+      setMessages(prev => [...data.messages, ...prev.filter(m => !data.messages.some(h => h.id === m.id))]);
       setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 100);
     };
     const onMessage = (msg: ChatMessage) => {
       if (msg.fromUserId === friend.friendId || msg.toUserId === friend.friendId) {
-        setMessages((prev) => [...prev, msg]);
+        setMessages(prev => prev.some(m => m.id === msg.id) ? prev : [...prev, msg]);
         setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
       }
     };
 
     socketService.on('chat_history', onHistory);
     socketService.on('message_received', onMessage);
+    socketService.on('connect', refresh);
+    if (socketService.getSocket()?.connected) refresh();
+    else void socketService.connect().catch(() => {
+      if (active) setChatError('Chat offline. Reopen to retry.');
+    });
     return () => {
+      active = false;
+      socketService.off('connect', refresh);
       socketService.off('chat_history', onHistory);
       socketService.off('message_received', onMessage);
     };
   }, [visible, friend]);
 
   const send = () => {
-    if (!text.trim() || !friend) return;
-    socketService.sendMessage(friend.friendId, text.trim());
-    const outgoing: ChatMessage = {
-      id: Date.now().toString(),
-      fromUserId: currentUser?.id ?? '',
-      toUserId: friend.friendId,
-      text: text.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, outgoing]);
-    setText('');
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+    if (!text.trim() || !friend || sending) return;
+    setSending(true);
+    setChatError('');
+    socketService.sendMessage(friend.friendId, text.trim(), result => {
+      setSending(false);
+      if (result.ok) setText('');
+      else setChatError(result.error || 'Message not sent. Please retry.');
+    });
   };
 
   const formatTime = (iso: string) => {
@@ -210,9 +220,20 @@ function ChatModal({ visible, friend, onClose }: {
             })}
           </ScrollView>
           {/* Input */}
+          {!!chatError && <Text style={{ color: colors.error }}>{chatError}</Text>}
+          <View style={{ flexDirection: 'row' }}>
+            {['👍', '😂', '❤️', '🎉', '😎'].map(emoji => (
+              <TouchableOpacity key={emoji} disabled={sending} style={{ padding: 9 }}
+                onPress={() => setText(current => current.length + emoji.length <= 500 ? current + emoji : current)}>
+                <Text style={{ fontSize: 22 }}>{emoji}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
           <View style={s.modalInputRow}>
             <TextInput
               style={s.modalInput}
+              maxLength={500}
+              editable={!sending}
               value={text}
               onChangeText={setText}
               placeholder="Type a message..."
@@ -308,8 +329,11 @@ export default function FriendsScreen() {
       loadData();
     } catch { Alert.alert('Error', 'Could not accept request'); }
   };
-  const declineRequest = (req: PendingRequest) => {
-    setPending((prev) => prev.filter((p) => p.id !== req.id));
+  const declineRequest = async (req: PendingRequest) => {
+    try {
+      await api.declineFriendRequest(req.id);
+      setPending(prev => prev.filter(p => p.id !== req.id));
+    } catch { Alert.alert('Error', 'Could not decline request'); }
   };
 
   // ---- Send friend request ----
@@ -355,9 +379,6 @@ export default function FriendsScreen() {
                 <ActionBtn icon="⏭" label="JOIN" variant="primary" onPress={() => nav.navigate('Game', { tier: item.currentTier })} />
                 <ActionBtn icon="eye" label="WATCH" variant="glass" onPress={() => nav.navigate('Game', { tier: item.currentTier })} />
               </>
-            )}
-            {item.onlineStatus === 'online' && (
-              <ActionBtn icon="sword" label="INVITE" variant="primary" onPress={() => Alert.alert('Invite sent!')} />
             )}
             <ActionBtn icon="chat" label="MSG" variant="glass" onPress={() => openChat(item)} />
           </View>
@@ -590,7 +611,7 @@ export default function FriendsScreen() {
       />
 
       {/* Chat Modal */}
-      <ChatModal visible={chatOpen} friend={chatFriend} onClose={() => setChatOpen(false)} />
+      {chatOpen && <ChatModal visible friend={chatFriend} onClose={() => setChatOpen(false)} />}
     </View>
   );
 }

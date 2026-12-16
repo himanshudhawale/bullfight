@@ -87,6 +87,8 @@ interface PremiumIconProps {
 
 export default function PremiumIcon({ name, size = 18, style }: PremiumIconProps) {
   const vectorNames: Record<string, React.ComponentProps<typeof Feather>['name']> = {
+    award: 'award', 'arrow-left': 'arrow-left', chip: 'database',
+    back: 'arrow-left', logout: 'log-out', close: 'x', checkmark: 'check', 'chevron-right': 'chevron-right',
     coin: 'database', chips: 'database', crown: 'award', diamond: 'hexagon', trophy: 'award',
     star: 'star', fire: 'zap', bolt: 'zap', target: 'target', play: 'play', chart: 'bar-chart-2',
     sparkle: 'star', card: 'layers', house: 'home', table: 'grid', frame: 'square', pair: 'grid',

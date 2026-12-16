@@ -233,25 +233,15 @@ export default function ProfileScreen() {
           </View>
 
           <View style={s.careerRow}>
-            {/* Best Hand card */}
+            {/* Experience */}
             <View style={s.careerCard}>
               <LinearGradient
                 colors={['rgba(26,92,46,0.5)', 'rgba(15,50,25,0.8)'] as [string, string]}
                 style={s.careerCardGrad}
               >
-                <Text style={s.careerCardTitle}>Best Hand</Text>
-                <View style={s.pokerCardsRow}>
-                  <View style={s.pokerCard}>
-                    <Text style={s.pokerCardText}>A♠</Text>
-                  </View>
-                  <View style={s.pokerCard}>
-                    <Text style={s.pokerCardText}>K♠</Text>
-                  </View>
-                  <View style={s.pokerCard}>
-                    <Text style={s.pokerCardText}>Q♠</Text>
-                  </View>
-                </View>
-                <Text style={s.careerCardValue}>Coming Soon</Text>
+                <Text style={s.careerCardTitle}>Experience</Text>
+                <PremiumIcon name="star" size={28} />
+                <Text style={s.careerCardValue}>{(user?.vipXp ?? 0).toLocaleString()} XP</Text>
               </LinearGradient>
             </View>
 
@@ -261,14 +251,14 @@ export default function ProfileScreen() {
                 colors={['rgba(212,175,55,0.15)', 'rgba(184,148,31,0.08)'] as [string, string]}
                 style={s.careerCardGrad}
               >
-                <Text style={s.careerCardTitle}>Best Streak</Text>
+                <Text style={s.careerCardTitle}>Login Streak</Text>
                 <View style={s.streakIconWrap}>
                   <PremiumIcon name="fire" size={28} />
                 </View>
                 <Text style={[s.careerCardValue, { color: '#E8C84A', fontSize: fs(26) }]}>
                   {loginStreak > 0 ? loginStreak : 0}
                 </Text>
-                <Text style={s.careerCardSub}>consecutive wins</Text>
+                <Text style={s.careerCardSub}>consecutive days</Text>
               </LinearGradient>
             </View>
           </View>

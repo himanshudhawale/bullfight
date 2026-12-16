@@ -45,7 +45,9 @@ router.patch('/profile', authMiddleware, async (req: AuthRequest, res: Response)
     }
 
     Object.assign(user, updates);
-    await container.item(user.id, user.id).replace(user);
+    await container.item(user.id, user.id).replace(user, {
+      accessCondition: { type: 'IfMatch', condition: user._etag },
+    });
 
     const { passwordHash: _, ...safeUser } = user;
     res.json(safeUser);
@@ -132,10 +134,12 @@ router.get('/chips/balance', authMiddleware, async (req: AuthRequest, res: Respo
 // ---- Helper: recalculate and persist VIP level ----
 async function recalcVip(user: any, container: any) {
   const newLevel = calculateVipLevel(user.vipXp || 0);
-  const oldLevel = user.vipLevel || 1;
+  const oldLevel = user.vipLevel ?? 0;
   user.vipLevel = newLevel;
   const leveledUp = newLevel > oldLevel;
-  await container.item(user.id, user.id).replace(user);
+  await container.item(user.id, user.id).replace(user, {
+    accessCondition: { type: 'IfMatch', condition: user._etag },
+  });
   return { leveledUp, newLevel, oldLevel };
 }
 
@@ -170,7 +174,7 @@ router.post('/vip/daily', authMiddleware, async (req: AuthRequest, res: Response
     }
 
     // Grant scaled daily bonus + daily login XP
-    const cfg = getVipConfig(user.vipLevel || 1);
+    const cfg = getVipConfig(user.vipLevel ?? 0);
     const dailyChips = cfg.dailyBonus;
     user.chips = (user.chips || 0) + dailyChips;
     user.vipXp = (user.vipXp || 0) + VIP_XP_REWARDS.DAILY_LOGIN;
@@ -212,12 +216,13 @@ router.post('/bonus/streak', authMiddleware, async (req: AuthRequest, res: Respo
 
     let streak = (user.loginStreak || 0);
     if (user.lastStreakClaimDate === yesterdayStr) {
-      streak = Math.min(streak + 1, 7); // cap at 7
+      streak += 1;
     } else {
       streak = 1; // reset
     }
 
-    const reward = LOGIN_STREAK_REWARDS[streak - 1] || LOGIN_STREAK_REWARDS[0];
+    // The reward plateaus after day seven; the 30-day achievement still needs the full streak.
+    const reward = LOGIN_STREAK_REWARDS[Math.min(streak, LOGIN_STREAK_REWARDS.length) - 1];
     user.chips = (user.chips || 0) + reward;
     user.loginStreak = streak;
     user.lastStreakClaimDate = today;
@@ -256,7 +261,9 @@ router.post('/bonus/hourly', authMiddleware, async (req: AuthRequest, res: Respo
     user.chips = (user.chips || 0) + HOURLY_BONUS_CHIPS;
     user.lastHourlyBonusAt = new Date().toISOString();
 
-    await container.item(user.id, user.id).replace(user);
+    await container.item(user.id, user.id).replace(user, {
+      accessCondition: { type: 'IfMatch', condition: user._etag },
+    });
 
     const { passwordHash: _, ...safeUser } = user;
     res.json({ ...safeUser, reward: HOURLY_BONUS_CHIPS });
@@ -294,7 +301,9 @@ router.post('/bonus/broke', authMiddleware, async (req: AuthRequest, res: Respon
     user.chips = (user.chips || 0) + BROKE_BONUS_CHIPS;
     user.lastBrokeBonusAt = new Date().toISOString();
 
-    await container.item(user.id, user.id).replace(user);
+    await container.item(user.id, user.id).replace(user, {
+      accessCondition: { type: 'IfMatch', condition: user._etag },
+    });
 
     const { passwordHash: _, ...safeUser } = user;
     res.json({ ...safeUser, reward: BROKE_BONUS_CHIPS });
@@ -342,7 +351,9 @@ router.post('/bonus/package', authMiddleware, async (req: AuthRequest, res: Resp
     user.chips = (user.chips || 0) + pack.chips;
     user.claimedPackages = [...claimed, packageId];
 
-    await container.item(user.id, user.id).replace(user);
+    await container.item(user.id, user.id).replace(user, {
+      accessCondition: { type: 'IfMatch', condition: user._etag },
+    });
 
     const { passwordHash: _, ...safeUser } = user;
     res.json({ ...safeUser, reward: pack.chips });

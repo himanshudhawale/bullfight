@@ -11,9 +11,9 @@ import {
   RefreshControl,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
-import axios from 'axios';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import Constants from 'expo-constants';
+import { useNavigation } from '@react-navigation/native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { api } from '../../services/api';
 import PremiumIcon from '../../components/PremiumIcon';
 import { useAuthStore } from '../../stores/authStore';
 import {
@@ -31,19 +31,17 @@ import {
 /* ── Types ─────────────────────────────────────────────── */
 
 interface Mission {
-  id: string;
   templateId: string;
-  title: string;
+  description: string;
   progress: number;
   target: number;
   reward: number;
   claimed: boolean;
-  type: 'daily' | 'weekly';
 }
 
 interface Achievement {
   id: string;
-  title: string;
+  claimed: boolean;
   description: string;
   reward: number;
   unlocked: boolean;
@@ -53,29 +51,6 @@ interface Achievement {
 }
 
 type Tab = 'daily' | 'weekly' | 'achievements';
-
-/* ── API helpers ───────────────────────────────────────── */
-
-function getBaseUrl() {
-  if (!__DEV__) return 'https://bullfight-api.azurecontainerapps.io/api';
-  const host = Constants.expoConfig?.hostUri?.split(':')[0];
-  if (host) return `http://${host}:3000/api`;
-  return 'http://localhost:3000/api';
-}
-const API = getBaseUrl();
-
-async function authGet(path: string) {
-  const token = await AsyncStorage.getItem('accessToken');
-  return axios.get(`${API}${path}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-}
-async function authPost(path: string, body?: any) {
-  const token = await AsyncStorage.getItem('accessToken');
-  return axios.post(`${API}${path}`, body, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-}
 
 /* ── Countdown helpers ─────────────────────────────────── */
 
@@ -139,39 +114,22 @@ function ProgressBar({ ratio, color = colors.blue }: { ratio: number; color?: st
   );
 }
 
-/* ── Claim button with pulse ───────────────────────────── */
-
 function ClaimButton({ onPress, loading }: { onPress: () => void; loading: boolean }) {
-  const pulse = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1.06, duration: 600, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 1, duration: 600, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, []);
-
   return (
-    <Animated.View style={{ transform: [{ scale: pulse }] }}>
-      <Pressable onPress={onPress} disabled={loading}>
-        <LinearGradient
-          colors={gradients.goldButton as [string, string]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={$.claimBtn}
-        >
-          {loading ? (
-            <ActivityIndicator size="small" color={colors.background} />
-          ) : (
-            <Text style={$.claimBtnText}>Claim</Text>
-          )}
-        </LinearGradient>
-      </Pressable>
-    </Animated.View>
+    <Pressable accessibilityRole="button" onPress={onPress} disabled={loading}>
+      <LinearGradient
+        colors={gradients.goldButton as [string, string]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={$.claimBtn}
+      >
+        {loading ? (
+          <ActivityIndicator size="small" color={colors.background} />
+        ) : (
+          <Text style={$.claimBtnText}>Claim</Text>
+        )}
+      </LinearGradient>
+    </Pressable>
   );
 }
 
@@ -187,7 +145,7 @@ function MissionCard({
   claimingId: string | null;
 }) {
   const done = mission.progress >= mission.target;
-  const icon = mission.type === 'daily' ? 'star' : 'trophy';
+  const icon = mission.templateId.startsWith('weekly_') ? 'trophy' : 'star';
 
   return (
     <View style={[$.glassCard, shadows.card]}>
@@ -196,7 +154,7 @@ function MissionCard({
           <PremiumIcon name={icon} size={22} />
         </View>
         <View style={$.cardBody}>
-          <Text style={$.cardTitle}>{mission.title}</Text>
+          <Text style={$.cardTitle}>{mission.description}</Text>
           <ProgressBar ratio={mission.target ? mission.progress / mission.target : 0} />
           <Text style={$.progressLabel}>
             {mission.progress}/{mission.target}
@@ -213,8 +171,8 @@ function MissionCard({
             </View>
           ) : done ? (
             <ClaimButton
-              onPress={() => onClaim(mission.id)}
-              loading={claimingId === mission.id}
+              onPress={() => onClaim(mission.templateId)}
+              loading={claimingId === mission.templateId}
             />
           ) : null}
         </View>
@@ -225,7 +183,7 @@ function MissionCard({
 
 /* ── Achievement card ──────────────────────────────────── */
 
-function AchievementCard({ ach }: { ach: Achievement }) {
+function AchievementCard({ ach, onClaim, loading }: { ach: Achievement; onClaim: () => void; loading: boolean }) {
   const hasProgress = typeof ach.progress === 'number' && typeof ach.target === 'number';
   return (
     <View
@@ -241,8 +199,7 @@ function AchievementCard({ ach }: { ach: Achievement }) {
           <PremiumIcon name={ach.unlocked ? 'trophy' : 'lock'} size={22} />
         </View>
         <View style={$.cardBody}>
-          <Text style={[$.cardTitle, !ach.unlocked && $.textDimmed]}>{ach.title}</Text>
-          <Text style={[$.achDesc, !ach.unlocked && $.textDimmed]}>{ach.description}</Text>
+          <Text style={[$.cardTitle, !ach.unlocked && $.textDimmed]}>{ach.description}</Text>
           {hasProgress && (
             <>
               <ProgressBar
@@ -265,6 +222,8 @@ function AchievementCard({ ach }: { ach: Achievement }) {
             <PremiumIcon name="chip" size={14} />
             <Text style={$.chipText}>{ach.reward}</Text>
           </View>
+          {ach.claimed ? <Text style={$.claimedText}>Claimed</Text> :
+            ach.unlocked && <ClaimButton loading={loading} onPress={onClaim} />}
         </View>
       </View>
     </View>
@@ -274,6 +233,8 @@ function AchievementCard({ ach }: { ach: Achievement }) {
 /* ── Main screen ───────────────────────────────────────── */
 
 export default function MissionsScreen() {
+  const navigation = useNavigation();
+  const [error, setError] = useState('');
   const loadUser = useAuthStore((s) => s.loadUser);
   const [tab, setTab] = useState<Tab>('daily');
   const [daily, setDaily] = useState<Mission[]>([]);
@@ -287,16 +248,17 @@ export default function MissionsScreen() {
   const weeklyCountdown = useCountdown(msUntilNextMondayMidnightUTC);
 
   const fetchData = useCallback(async () => {
+    setError('');
     try {
       const [missionsRes, achRes] = await Promise.all([
-        authGet('/missions'),
-        authGet('/achievements'),
+        api.getMissions(),
+        api.getAchievements(),
       ]);
-      setDaily(missionsRes.data.daily ?? []);
-      setWeekly(missionsRes.data.weekly ?? []);
-      setAchievements(achRes.data ?? []);
+      setDaily(missionsRes.daily);
+      setWeekly(missionsRes.weekly);
+      setAchievements(achRes);
     } catch {
-      // silently fail – user sees empty state
+      setError('Could not load missions. Check your connection.');
     }
   }, []);
 
@@ -316,26 +278,27 @@ export default function MissionsScreen() {
 
   const handleClaim = useCallback(
     async (id: string) => {
+      if (claimingId) return;
       setClaimingId(id);
       try {
-        await authPost(`/missions/${id}/claim`);
-        // Update local state optimistically
-        const update = (m: Mission) => (m.id === id ? { ...m, claimed: true } : m);
+        await api.claimMission(id);
+        const update = (m: Mission) => (m.templateId === id ? { ...m, claimed: true } : m);
         setDaily((prev) => prev.map(update));
         setWeekly((prev) => prev.map(update));
-        loadUser(); // refresh chip balance
+        setAchievements(prev => prev.map(a => a.id === id ? { ...a, claimed: true } : a));
+        await loadUser();
       } catch {
-        // ignore
+        setError('Could not confirm reward. Refresh to check its status.');
       } finally {
         setClaimingId(null);
       }
     },
-    [loadUser],
+    [loadUser, claimingId],
   );
 
   /* ── Derived counts ── */
-  const dailyDone = daily.filter((m) => m.claimed).length;
-  const weeklyDone = weekly.filter((m) => m.claimed).length;
+  const dailyDone = daily.filter((m) => m.progress >= m.target).length;
+  const weeklyDone = weekly.filter((m) => m.progress >= m.target).length;
 
   /* ── Tab selector ── */
   const tabs: { key: Tab; label: string }[] = [
@@ -344,18 +307,15 @@ export default function MissionsScreen() {
     { key: 'achievements', label: 'Achievements' },
   ];
 
-  if (loading) {
-    return (
-      <View style={$.centered}>
-        <ActivityIndicator size="large" color={colors.primary} />
-      </View>
-    );
-  }
-
   return (
-    <View style={$.root}>
-      {/* Header */}
-      <Text style={$.screenTitle}>Missions</Text>
+    <SafeAreaView style={$.root}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Pressable accessibilityLabel="Back" accessibilityRole="button" style={$.back} onPress={() => navigation.goBack()}>
+          <PremiumIcon name="arrow-left" size={22} />
+        </Pressable>
+        <Text style={$.screenTitle}>Missions</Text>
+        <View style={$.back} />
+      </View>
 
       {/* Tabs */}
       <View style={$.tabRow}>
@@ -372,7 +332,12 @@ export default function MissionsScreen() {
         ))}
       </View>
 
-      <ScrollView
+      {loading ? <ActivityIndicator size="large" color={colors.primary} /> : error ? (
+        <Pressable accessibilityRole="button" onPress={onRefresh} style={$.centered}>
+          <Text style={$.summaryText}>{error}</Text>
+          <Text style={$.timerText}>Tap to retry</Text>
+        </Pressable>
+      ) : <ScrollView
         style={$.scroll}
         contentContainerStyle={$.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -396,7 +361,7 @@ export default function MissionsScreen() {
             ) : (
               daily.map((m) => (
                 <MissionCard
-                  key={m.id}
+                  key={m.templateId}
                   mission={m}
                   onClaim={handleClaim}
                   claimingId={claimingId}
@@ -423,7 +388,7 @@ export default function MissionsScreen() {
             ) : (
               weekly.map((m) => (
                 <MissionCard
-                  key={m.id}
+                  key={m.templateId}
                   mission={m}
                   onClaim={handleClaim}
                   claimingId={claimingId}
@@ -444,12 +409,13 @@ export default function MissionsScreen() {
             {achievements.length === 0 ? (
               <Text style={$.emptyText}>No achievements yet.</Text>
             ) : (
-              achievements.map((a) => <AchievementCard key={a.id} ach={a} />)
+              achievements.map(a => <AchievementCard key={a.id} ach={a}
+                loading={claimingId === a.id} onClaim={() => handleClaim(a.id)} />)
             )}
           </>
         )}
-      </ScrollView>
-    </View>
+      </ScrollView>}
+    </SafeAreaView>
   );
 }
 
@@ -461,6 +427,7 @@ const $ = StyleSheet.create({
     backgroundColor: colors.background,
     paddingTop: hp(6),
   },
+  back: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   centered: {
     flex: 1,
     backgroundColor: colors.background,
@@ -541,8 +508,8 @@ const $ = StyleSheet.create({
     alignItems: 'center',
   },
   iconWrap: {
-    width: wp(10),
-    height: wp(10),
+    width: 34,
+    height: 34,
     borderRadius: borderRadius.full,
     backgroundColor: colors.surfaceLight,
     alignItems: 'center',
@@ -593,6 +560,8 @@ const $ = StyleSheet.create({
     color: colors.primary,
   },
   claimBtn: {
+    minHeight: 44,
+    justifyContent: 'center',
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs,
     borderRadius: borderRadius.md,

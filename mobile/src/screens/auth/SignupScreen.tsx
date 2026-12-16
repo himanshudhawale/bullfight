@@ -4,6 +4,7 @@ import { View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingVi
 import { LinearGradient } from 'expo-linear-gradient';
 import SocialSignInButtons from '../../components/SocialSignInButtons';
 import { colors, fonts, wp, hp, fs } from '../../theme';
+import { SIGNUP_BONUS_CHIPS } from '../../../../shared/constants';
 import { useAuthStore } from '../../stores/authStore';
 import GradientButton from '../../components/GradientButton';
 import { getIconSymbol } from '../../components/PremiumIcon';
@@ -222,7 +223,7 @@ export default function SignupScreen({ onSwitchToLogin }: Props) {
                   opacity: glowAnim.interpolate({ inputRange: [0, 1], outputRange: [0.05, 0.12] }),
                 }]} />
                 <Text style={styles.rewardLabel}>WELCOME BONUS</Text>
-                <Text style={styles.rewardAmount}>100,000</Text>
+                <Text style={styles.rewardAmount}>{SIGNUP_BONUS_CHIPS.toLocaleString()}</Text>
                 <Text style={styles.rewardSub}>FREE CHIPS</Text>
               </LinearGradient>
             </View>

@@ -11,6 +11,7 @@ import { getContainer } from '../config/cosmos';
 import { invalidateLeaderboardCache } from '../routes/game';
 import { TableTier, calculateVipLevel, VIP_XP_REWARDS } from '../../../shared/types';
 import { setUserOnline } from '../services/presence';
+import { missionService } from '../services/missionService';
 
 /* ------------------------------------------------------------------ */
 /*  Internal types                                                     */
@@ -29,6 +30,8 @@ const TIER_IDS: string[] = ['bullfight'];
 export class BullfightManager {
   private games: Map<string, BullfightGame> = new Map();
   private io: SocketIOServer | null = null;
+  private balances = new Map<string, number>();
+  private writes = new Map<string, Promise<void>>();
 
   constructor() {
     // Games are created in init()
@@ -101,10 +104,18 @@ export class BullfightManager {
 
         const game = this.games.get(tier)!;
 
-        // Restore persisted chips if this is the player's first join
+        // Refresh on re-entry so lobby rewards aren't replaced by a stale stack.
+        await this.writes.get(userId);
+        const previous = game.chipBalances.get(userId);
         const savedChips = await this._loadChips(tier, userId);
-        if (savedChips > 0 && !game.chipBalances.has(userId)) {
-          game.buyChips(userId, savedChips);
+        if (socket.disconnected || (socket as any)._currentTier !== tier) return;
+        if (savedChips === null) {
+          socket.emit('error', { message: 'Unable to load chips. Please rejoin.' });
+          return;
+        }
+        if (previous === game.chipBalances.get(userId) && !this.writes.has(userId)) {
+          game.chipBalances.set(userId, savedChips);
+          this.balances.set(userId, savedChips);
         }
 
         socket.emit('game_state', game.getState(userId));
@@ -146,6 +157,7 @@ export class BullfightManager {
           return;
         }
 
+        if ((socket as any)._currentTier !== tier || !this.balances.has(userId)) return;
         const game = this.games.get(tier)!;
         const result = game.placeBet(userId, betType, amount);
 
@@ -166,61 +178,10 @@ export class BullfightManager {
       },
     );
 
-    /* ---- buy_chips (transfer from account → in-game) ---- */
-    socket.on(
-      'buy_chips',
-      async ({ tier, amount }: { tier: string; amount: number }) => {
-        if (!this._isValidTier(tier)) {
-          socket.emit('error', { message: 'Invalid tier' });
-          return;
-        }
-        if (amount <= 0) {
-          socket.emit('error', { message: 'Invalid amount' });
-          return;
-        }
-
-        try {
-          const usersContainer = getContainer('users');
-          const { resource: user } = await usersContainer
-            .item(userId, userId)
-            .read();
-
-          if (!user) {
-            socket.emit('error', { message: 'User not found' });
-            return;
-          }
-          if (user.chips < amount) {
-            socket.emit('error', { message: 'Insufficient chips' });
-            return;
-          }
-
-          // Deduct from global account balance
-          user.chips -= amount;
-          await usersContainer.item(userId, userId).replace(user);
-
-          // Credit to in-game balance
-          const game = this.games.get(tier)!;
-          const newGameBalance = game.buyChips(userId, amount);
-
-          // Persist in-game chip balance
-          await this._saveChips(tier, userId, newGameBalance);
-
-          socket.emit('chips_update', {
-            tier,
-            gameChips: newGameBalance,
-            accountChips: user.chips,
-          });
-
-          void this._broadcastGameState(tier, game);
-        } catch (err) {
-          console.error(
-            `[bullfight:${tier}] buy_chips error for ${userId}:`,
-            err,
-          );
-          socket.emit('error', { message: 'Failed to buy chips' });
-        }
-      },
-    );
+    // The table already uses the entire account balance; there is no second wallet.
+    socket.on('buy_chips', () => {
+      socket.emit('error', { message: 'Account chips are already available at the table.' });
+    });
 
     /* ---- get_leaderboard ---- */
     socket.on(
@@ -250,6 +211,7 @@ export class BullfightManager {
           return;
         }
 
+        if ((socket as any)._currentTier !== tier || (target !== 'a' && target !== 'b')) return;
         // Find emote config and deduct cost
         const { EMOTE_LIST } = await import('../../../shared/types');
         const emote = EMOTE_LIST.find((e) => e.id === emoteId);
@@ -267,9 +229,11 @@ export class BullfightManager {
             return;
           }
           game.chipBalances.set(userId, balance - emote.cost);
+          void this._saveChips(tier, userId, balance - emote.cost);
           socket.emit('chips_update', { tier, gameChips: balance - emote.cost });
         }
 
+        void missionService.record(userId, { use_emote: 1 });
         // Broadcast emote to everyone in the tier room
         if (this.io) {
           this.io.in(this._roomName(tier)).emit('emote_received', {
@@ -318,8 +282,12 @@ export class BullfightManager {
     /* ---- send_message (chat DM) ---- */
     socket.on(
       'send_message',
-      async ({ toUserId, text }: { toUserId: string; text: string }) => {
-        if (!text || !toUserId || text.length > 500) return;
+      async (data: { toUserId: string; text: string }, ack?: (result: unknown) => void) => {
+        const { toUserId, text } = data ?? {};
+        if (typeof text !== 'string' || typeof toUserId !== 'string' || !text.trim() || text.length > 500) {
+          ack?.({ ok: false, error: 'Invalid message' });
+          return;
+        }
 
         const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const trimmedText = text.trim();
@@ -336,6 +304,16 @@ export class BullfightManager {
         };
 
         try {
+          const friends = getContainer('friends');
+          const { resources } = await friends.items.query({
+            query: `SELECT TOP 1 c.id FROM c WHERE c.status = "accepted" AND
+              ((c.fromUserId = @me AND c.toUserId = @them) OR (c.fromUserId = @them AND c.toUserId = @me))`,
+            parameters: [{ name: '@me', value: userId }, { name: '@them', value: toUserId }],
+          }).fetchAll();
+          if (!resources.length) {
+            ack?.({ ok: false, error: 'You can only message current friends' });
+            return;
+          }
           const dataContainer = getContainer('data');
 
           // Save under recipient's partition + sender's partition
@@ -371,7 +349,9 @@ export class BullfightManager {
 
           // Confirm to sender
           socket.emit('message_received', payload);
+          ack?.({ ok: true });
         } catch (err) {
+          ack?.({ ok: false, error: 'Could not confirm delivery. Check your conversation.' });
           console.error(`[chat] send_message error for ${userId}:`, err);
         }
       },
@@ -391,7 +371,7 @@ export class BullfightManager {
               parameters: [
                 { name: '@myId', value: userId },
                 { name: '@friendId', value: withUserId },
-                { name: '@limit', value: limit },
+                { name: '@limit', value: Number.isInteger(limit) ? Math.min(50, Math.max(1, limit)) : 50 },
               ],
             })
             .fetchAll();
@@ -399,7 +379,7 @@ export class BullfightManager {
           socket.emit('chat_history', {
             withUserId,
             messages: resources.reverse().map((m: any) => ({
-              id: m.id,
+              id: m.fromUserId === userId ? m.id.replace(/_sent$/, '') : m.id,
               fromUserId: m.fromUserId,
               toUserId: m.toUserId,
               text: m.text,
@@ -407,6 +387,7 @@ export class BullfightManager {
             })),
           });
         } catch (err) {
+          socket.emit('chat_history', { withUserId, error: 'Could not load chat history' });
           console.error(`[chat] get_chat_history error for ${userId}:`, err);
         }
       },
@@ -417,34 +398,38 @@ export class BullfightManager {
   /*  Cosmos DB chip persistence                                      */
   /* ================================================================ */
 
-  /**
-   * Save chip balance back to the main user.chips field.
-   */
+  // Only apply table deltas; concurrent rewards belong to the account, too.
   async _saveChips(
     tier: string,
     userId: string,
     chips: number,
   ): Promise<void> {
-    try {
-      const container = getContainer('users');
-      const { resource } = await container.item(userId, userId).read();
-      if (resource) {
-        resource.chips = chips;
-        await container.item(userId, userId).replace(resource);
-      }
-    } catch {
-      // Non-critical — in-memory balance is still correct
-    }
+    const previous = this.balances.get(userId);
+    const prior = this.writes.get(userId) ?? Promise.resolve();
+    if (previous === undefined || previous === chips) return prior;
+    const delta = chips - previous;
+    this.balances.set(userId, chips);
+    const write = prior.then(async () => {
+      await getContainer('users').item(userId, userId).patch([
+        { op: 'incr', path: '/chips', value: delta },
+      ]);
+    }).catch(() => {
+      this.balances.set(userId, this.balances.get(userId)! - delta);
+      console.error(`[bullfight:${tier}] Could not persist table balance`);
+    });
+    this.writes.set(userId, write);
+    await write;
+    if (this.writes.get(userId) === write) this.writes.delete(userId);
   }
 
-  async _loadChips(tier: string, userId: string): Promise<number> {
+  async _loadChips(tier: string, userId: string): Promise<number | null> {
     try {
       const container = getContainer('users');
       const { resource } = await container.item(userId, userId).read();
       // Always use the main chip balance — store purchases update user.chips
-      return resource?.chips ?? 0;
+      return resource?.chips ?? null;
     } catch {
-      return 0;
+      return null;
     }
   }
 
@@ -566,6 +551,12 @@ export class BullfightManager {
       const dataContainer = getContainer('data');
       const now = new Date().toISOString();
       for (const [uid, net] of netByUser) {
+        const bets = payoutsByUser.get(uid) ?? [];
+        void missionService.record(uid, {
+          play_rounds: 1, play_bullfight: 1, win_bullfight: bets.filter(b => b.won).length,
+          bet_chips: bets.reduce((sum, b) => sum + b.amount, 0),
+          earn_chips: Math.max(0, net), total_winnings: Math.max(0, net),
+        });
         try {
           await dataContainer.items.create({
             id: `lb_${uid}_${tier}_${results.roundNumber}_${Date.now()}`,
@@ -602,7 +593,12 @@ export class BullfightManager {
               user.vipXp += VIP_XP_REWARDS.GAME_WON;
             }
             user.vipLevel = calculateVipLevel(user.vipXp);
-            await usersContainer.item(uid, uid).replace(user);
+            await usersContainer.item(uid, uid).patch([
+              { op: 'set', path: '/gamesPlayed', value: user.gamesPlayed },
+              { op: 'set', path: '/gamesWon', value: user.gamesWon ?? 0 },
+              { op: 'set', path: '/vipXp', value: user.vipXp },
+              { op: 'set', path: '/vipLevel', value: user.vipLevel },
+            ]);
           }
         } catch (statsErr) {
           console.error(`[bullfight:${tier}] stats update error for ${uid}:`, statsErr);

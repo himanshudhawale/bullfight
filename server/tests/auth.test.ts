@@ -267,6 +267,7 @@ test('socket authentication checks revocation, expires connections and closes re
     engine: { on: (_: string, fn: any) => { handlers.close = fn; } },
   };
   const socket: any = {
+    data: {},
     handshake: { auth: { token: tokens.accessToken }, headers: {} },
     join: jest.fn(), once: jest.fn(), on: jest.fn(), disconnect: jest.fn(),
   };

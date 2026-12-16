@@ -270,9 +270,11 @@ requirements. Do not add a billing SDK: this is a free virtual-chip game.
 
 ### Deploy Azure Infrastructure
 
-The current template is **not production-ready**: provide strong JWT secrets,
-correct the `data` partition key to `/userId`, provision the `bullfight` container,
-and limit the authoritative in-memory server to one replica before deployment.
+Supply distinct random `jwtSecret` and `jwtRefreshSecret` secure parameters
+(at least 32 characters each). The template provisions `bullfight` with `/id`
+and `data` with `/userId`. Check existing containers before deployment: a
+different partition key requires a separate data migration, not a redeploy.
+Keep one authoritative replica and drain active games before replacing it.
 Session-revocation broadcasts and game state are process-local. Multiple nodes
 need shared state/backplane and revocation handling. Hosting can incur Azure
 charges even though the game is free. No Azure resources are deployed by local

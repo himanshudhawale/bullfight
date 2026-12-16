@@ -1,5 +1,6 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { PokerTable } from './pokerTable';
+import { missionService } from '../../services/missionService';
 import { buyIn, saveChips, seatedElsewhere, seatPlayer } from './cashChips';
 import { POKER_TIERS, TableTier, type PokerTierConfig, type PokerTableSummary, type PokerSeat } from '../../../../shared/types';
 import { getContainer } from '../../config/cosmos';
@@ -77,20 +78,19 @@ export class PokerManager {
     socket.on('poker:join_table', async ({ tableId }: { tableId: string }) => {
       const table = this.tables.get(tableId);
       if (!table) {
-        socket.emit('error', { message: 'Table not found' });
+        socket.emit('error', { tableId, message: 'Table not found' });
         return;
       }
 
       if (seatedElsewhere(table, userId)) {
-        socket.emit('error', { message: 'Leave your current table and wait for settlement first' });
+        socket.emit('error', { tableId, message: 'Leave your current table and wait for settlement first' });
         return;
       }
       const roomName = `poker:${tableId}`;
-      socket.join(roomName);
       (socket as any)._pokerTableId = tableId;
-
-      // Load user chips from Cosmos
-      const chips = await this._loadUserChips(userId);
+      const [chips, name] = await Promise.all([this._loadUserChips(userId), this._getDisplayName(userId)]);
+      if (socket.disconnected || (socket as any)._pokerTableId !== tableId) return;
+      socket.join(roomName);
       if (chips < table.config.minBuyIn && !table.seats.some(s => s?.userId === userId)) {
         // Let them spectate but don't sit down
         socket.emit('poker:table_state', table.getState(userId));
@@ -98,7 +98,7 @@ export class PokerManager {
       }
 
       // Auto-sit at an open seat
-      const seatIdx = seatPlayer(table, userId, await this._getDisplayName(userId), chips);
+      const seatIdx = seatPlayer(table, userId, name, chips);
       if (seatIdx < 0) {
         // Table full — spectate
         socket.emit('poker:table_state', table.getState(userId));
@@ -230,7 +230,16 @@ export class PokerManager {
   private async _handleHandComplete(table: PokerTable, winners: { seatIndex: number; amount: number; hand?: string }[]): Promise<void> {
     // Persist chip balances for human players
     for (const seat of table.seats) {
-      if (seat && !seat.isBot) void saveChips(seat);
+      if (!seat || seat.isBot) continue;
+      void saveChips(seat);
+      if (!seat.holeCards.length) continue;
+      const won = winners.filter(w => w.seatIndex === seat.seatIndex).reduce((sum, w) => sum + w.amount, 0);
+      const contribution = table.handContribution(seat);
+      const profit = Math.max(0, won - contribution);
+      void missionService.record(seat.userId, {
+        play_rounds: 1, win_hands: won > 0 ? 1 : 0, earn_chips: profit, total_winnings: profit,
+        bet_chips: contribution, single_bet: contribution,
+      });
     }
 
     // Broadcast hand result

@@ -1,21 +1,15 @@
 import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../auth/middleware';
-import { MissionService } from '../services/missionService';
+import { missionService } from '../services/missionService';
 
 const router = Router();
 router.use(authMiddleware);
 
-const missionService = new MissionService();
-
 // GET /missions — daily + weekly missions with progress
-router.get('/missions', async (req: AuthRequest, res: Response) => {
+router.get(['/', '/missions'], async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.userId!;
-    const [daily, weekly] = await Promise.all([
-      missionService.getDailyMissions(userId),
-      missionService.getWeeklyMissions(userId),
-    ]);
-    res.json({ daily, weekly });
+    res.json(await missionService.getMissions(userId));
   } catch (err: any) {
     console.error('GET /missions error:', err);
     res.status(500).json({ error: 'Failed to load missions' });
@@ -35,7 +29,7 @@ router.get('/achievements', async (req: AuthRequest, res: Response) => {
 });
 
 // POST /missions/:id/claim — claim completed mission reward
-router.post('/missions/:id/claim', async (req: AuthRequest & { params: { id: string } }, res: Response) => {
+router.post(['/:id/claim', '/missions/:id/claim'], async (req: AuthRequest & { params: { id: string } }, res: Response) => {
   try {
     const userId = req.userId!;
     const missionId = req.params.id;
@@ -44,7 +38,7 @@ router.post('/missions/:id/claim', async (req: AuthRequest & { params: { id: str
   } catch (err: any) {
     console.error('POST /missions/:id/claim error:', err);
     const status = err.message?.includes('not found') || err.message?.includes('not claimable') ? 400 : 500;
-    res.status(status).json({ error: err.message || 'Failed to claim reward' });
+    res.status(status).json({ error: status === 400 ? err.message : 'Failed to claim reward' });
   }
 });
 

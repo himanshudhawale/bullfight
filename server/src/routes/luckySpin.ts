@@ -23,14 +23,18 @@ router.get('/status', authMiddleware, async (req: AuthRequest, res: Response) =>
 /* ------------------------------------------------------------------ */
 router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
-    const { useFree } = req.body as { useFree?: boolean };
-    const outcome = await luckySpinService.spin(req.userId!, !!useFree);
+    const useFree = req.body?.useFree;
+    if (typeof useFree !== 'boolean') {
+      res.status(400).json({ error: 'Choose a free or paid spin' });
+      return;
+    }
+    const outcome = await luckySpinService.spin(req.userId!, useFree);
     res.json(outcome);
   } catch (err: any) {
     const msg = err.message ?? 'Spin failed';
-    const status =
-      msg.includes('No free spins') || msg.includes('Not enough chips') ? 400 : 500;
-    res.status(status).json({ error: msg });
+    const status = msg === 'Spin already in progress' ? 409
+      : msg.includes('No free spins') || msg.includes('Not enough chips') ? 400 : 500;
+    res.status(status).json({ error: status === 500 ? 'Spin could not be confirmed. Refresh before retrying.' : msg });
   }
 });
 

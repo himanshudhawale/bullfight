@@ -120,6 +120,22 @@ export class ClubService {
   }
 
   // ──────────────────── Search Clubs ────────────────────
+  async listClubs(userId: string, mine: boolean, name?: string, offset = 0, limit = 20) {
+    const data = getContainer('data');
+    const { resources: memberships } = await data.items.query<{ clubId: string; role: string }>({
+      query: `SELECT c.clubId, c.role FROM c WHERE c.docType = 'club_member'
+              AND c.memberUserId = @uid AND c.status = 'active'`,
+      parameters: [{ name: '@uid', value: userId }],
+    }).fetchAll();
+    const roles = new Map(memberships.map(m => [m.clubId, m.role]));
+    const clubs = mine
+      ? await Promise.all(memberships.map(async ({ clubId }) => (await data.item(clubId, clubId).read()).resource))
+      : await this.searchClubs(name, offset, limit);
+    return clubs.filter(c => c?.docType === 'club').map(c => ({
+      ...c, level: getClubLevel(c.totalDonations), myRole: roles.get(c.id), isPublic: c.settings.isPublic,
+    }));
+  }
+
   async searchClubs(searchName?: string, offset = 0, limit = 20) {
     const dataContainer = getContainer('data');
 
@@ -465,7 +481,8 @@ export class ClubService {
   }
 
   // ──────────────────── Club Chat ────────────────────
-  async getChatMessages(clubId: string, limit = 50) {
+  async getChatMessages(clubId: string, userId: string, limit = 50) {
+    await this.requireRole(clubId, userId, ['owner', 'admin', 'member']);
     const dataContainer = getContainer('data');
 
     const { resources } = await dataContainer.items
@@ -482,6 +499,9 @@ export class ClubService {
   }
 
   async sendChatMessage(clubId: string, userId: string, message: string) {
+    if (typeof message !== 'string' || !message.trim() || message.length > 500) {
+      throw { status: 400, message: 'Messages must contain 1-500 characters' };
+    }
     const dataContainer = getContainer('data');
     const usersContainer = getContainer('users');
 
@@ -553,9 +573,14 @@ export class ClubService {
 
   // ──────────────────── Socket.IO ────────────────────
   handleConnection(socket: AuthSocket, io: SocketIOServer): void {
-    socket.on('club:join_chat', (data: { clubId: string }) => {
-      if (data?.clubId) {
-        socket.join(`club:${data.clubId}`);
+    socket.on('club:join_chat', async (data: { clubId: string }, ack?: (result: unknown) => void) => {
+      if (!socket.userId || typeof data?.clubId !== 'string') return;
+      try {
+        await this.requireRole(data.clubId, socket.userId, ['owner', 'admin', 'member']);
+        await socket.join(`club:${data.clubId}`);
+        ack?.({ ok: true });
+      } catch {
+        ack?.({ ok: false, error: 'Could not join club chat' });
       }
     });
 
@@ -565,14 +590,26 @@ export class ClubService {
       }
     });
 
-    socket.on('club:chat', async (data: { clubId: string; message: string }) => {
+    socket.on('club:chat', async (data: { clubId: string; message: string }, ack?: (result: unknown) => void) => {
       if (!socket.userId || !data?.clubId || !data?.message) return;
 
       try {
         const chatDoc = await this.sendChatMessage(data.clubId, socket.userId, data.message);
-        io.to(`club:${data.clubId}`).emit('club:chat', chatDoc);
+        // Room subscriptions can outlive a membership (kick, ban or leave).
+        const { resources } = await getContainer('data').items.query<{ memberUserId: string }>({
+          query: `SELECT c.memberUserId FROM c WHERE c.docType = 'club_member'
+                  AND c.clubId = @clubId AND c.status = 'active'`,
+          parameters: [{ name: '@clubId', value: data.clubId }],
+        }, { partitionKey: data.clubId }).fetchAll();
+        const active = new Set(resources.map(m => m.memberUserId));
+        const room = `club:${data.clubId}`;
+        for (const peer of await io.in(room).fetchSockets()) {
+          if (active.has(peer.data.userId)) peer.emit('club:chat', chatDoc);
+          else await peer.leave(room);
+        }
+        ack?.({ ok: true, message: chatDoc });
       } catch (err) {
-        socket.emit('club:error', { message: (err as any).message || 'Failed to send message' });
+        ack?.({ ok: false, error: 'Could not send club message' });
       }
     });
   }

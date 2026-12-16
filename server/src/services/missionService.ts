@@ -2,13 +2,6 @@ import { getContainer } from '../config/cosmos';
 
 // ---- Mission Template Definitions ----
 
-interface MissionTemplate {
-  id: string;
-  description: string;
-  target: number;
-  reward: number;
-}
-
 interface MissionProgress {
   templateId: string;
   description: string;
@@ -27,6 +20,7 @@ interface MissionDoc {
   dailyDate: string; // YYYY-MM-DD UTC
   weeklyMissions: MissionProgress[];
   weeklyStart: string; // YYYY-MM-DD UTC (Monday)
+  lastLoginDate?: string;
 }
 
 interface AchievementProgress {
@@ -141,6 +135,20 @@ function buildWeeklyMission(pool: typeof WEEKLY_POOL[number]): MissionProgress {
 // ---- Service ----
 
 export class MissionService {
+  private pending = new Map<string, Promise<unknown>>();
+
+  // Each account shares a single daily/weekly document across game and HTTP handlers.
+  private async serial<T>(userId: string, task: () => Promise<T>): Promise<T> {
+    const prior = this.pending.get(userId) ?? Promise.resolve();
+    const next = prior.then(task, task);
+    this.pending.set(userId, next);
+    try {
+      return await next;
+    } finally {
+      if (this.pending.get(userId) === next) this.pending.delete(userId);
+    }
+  }
+
   private get dataContainer() {
     return getContainer('data');
   }
@@ -200,185 +208,118 @@ export class MissionService {
 
   // ---- Public API ----
 
-  async getDailyMissions(userId: string): Promise<MissionProgress[]> {
+  private async currentDoc(userId: string): Promise<MissionDoc> {
     const today = getTodayUTC();
-    let doc = await this.getMissionDoc(userId);
-
-    if (!doc || doc.dailyDate !== today) {
-      // Generate new daily missions
-      const selected = pickRandom(DAILY_POOL, 3);
-      const dailyMissions = selected.map(buildMission);
-
-      if (!doc) {
-        doc = {
-          id: `missions_${userId}`,
-          docType: 'user_missions',
-          userId,
-          dailyMissions,
-          dailyDate: today,
-          weeklyMissions: [],
-          weeklyStart: '',
-        };
-      } else {
-        doc.dailyMissions = dailyMissions;
-        doc.dailyDate = today;
-      }
-      await this.upsertMissionDoc(doc);
+    const weekStart = getWeekStartUTC();
+    const doc: MissionDoc = await this.getMissionDoc(userId) ?? {
+      id: `missions_${userId}`, docType: 'user_missions', userId,
+      dailyMissions: [], weeklyMissions: [], dailyDate: '', weeklyStart: '',
+    };
+    if (doc.dailyDate === today && doc.weeklyStart === weekStart) return doc;
+    if (doc.dailyDate !== today) {
+      doc.dailyDate = today;
+      doc.dailyMissions = pickRandom(DAILY_POOL, 3).map(buildMission);
     }
-
-    return doc.dailyMissions;
+    if (doc.weeklyStart !== weekStart) {
+      doc.weeklyStart = weekStart;
+      doc.weeklyMissions = pickRandom(WEEKLY_POOL, 2).map(buildWeeklyMission);
+    }
+    await this.upsertMissionDoc(doc);
+    return doc;
   }
 
-  async getWeeklyMissions(userId: string): Promise<MissionProgress[]> {
-    const weekStart = getWeekStartUTC();
-    let doc = await this.getMissionDoc(userId);
-
-    if (!doc || doc.weeklyStart !== weekStart) {
-      const selected = pickRandom(WEEKLY_POOL, 2);
-      const weeklyMissions = selected.map(buildWeeklyMission);
-
-      if (!doc) {
-        doc = {
-          id: `missions_${userId}`,
-          docType: 'user_missions',
-          userId,
-          dailyMissions: [],
-          dailyDate: '',
-          weeklyMissions,
-          weeklyStart: weekStart,
-        };
-      } else {
-        doc.weeklyMissions = weeklyMissions;
-        doc.weeklyStart = weekStart;
-      }
-      await this.upsertMissionDoc(doc);
-    }
-
-    return doc.weeklyMissions;
+  getMissions(userId: string) {
+    return this.serial(userId, async () => {
+      const doc = await this.currentDoc(userId);
+      return { daily: doc.dailyMissions, weekly: doc.weeklyMissions };
+    });
   }
 
   async getAchievements(userId: string): Promise<AchievementProgress[]> {
-    let doc = await this.getAchievementDoc(userId);
-    if (!doc) {
-      doc = this.initAchievementDoc(userId);
-      await this.upsertAchievementDoc(doc);
-    }
+    const doc = await this.getAchievementDoc(userId) ?? this.initAchievementDoc(userId);
     return doc.achievements;
   }
 
-  async trackEvent(userId: string, eventType: string, value: number = 1): Promise<void> {
-    // Update daily missions
-    const today = getTodayUTC();
-    const weekStart = getWeekStartUTC();
-    let doc = await this.getMissionDoc(userId);
-
-    if (doc) {
+  record(userId: string, events: Record<string, number>): Promise<void> {
+    return this.serial(userId, async () => {
+      const doc = await this.currentDoc(userId);
       let changed = false;
-
-      if (doc.dailyDate === today) {
-        for (const m of doc.dailyMissions) {
-          if (m.templateId === eventType && !m.completed) {
-            m.progress = Math.min(m.progress + value, m.target);
-            if (m.progress >= m.target) m.completed = true;
-            changed = true;
-          }
-        }
-      }
-
-      // Map game events to weekly mission template ids
-      const weeklyEventMap: Record<string, string> = {
-        win_hands: 'weekly_hands',
-        earn_chips: 'weekly_earnings',
-        play_tournament: 'weekly_tournaments',
-        daily_login: 'weekly_login',
+      const counts: Record<string, number> = {
+        ...events, weekly_hands: events.win_hands, weekly_earnings: events.earn_chips,
+        weekly_tournaments: events.play_tournament,
       };
-
-      if (doc.weeklyStart === weekStart) {
-        const weeklyId = weeklyEventMap[eventType];
-        for (const m of doc.weeklyMissions) {
-          // Match direct templateId or mapped event
-          if ((m.templateId === eventType || m.templateId === weeklyId) && !m.completed) {
-            m.progress = Math.min(m.progress + value, m.target);
-            if (m.progress >= m.target) m.completed = true;
-            changed = true;
-          }
-        }
+      if (events.daily_login && doc.lastLoginDate !== doc.dailyDate) {
+        counts.weekly_login = 1;
+        doc.lastLoginDate = doc.dailyDate;
+        changed = true;
       }
-
+      for (const m of [...doc.dailyMissions, ...doc.weeklyMissions]) {
+        const value = counts[m.templateId];
+        if (!value || value < 0 || m.completed) continue;
+        m.progress = Math.min(m.progress + value, m.target);
+        m.completed = m.progress >= m.target;
+        changed = true;
+      }
       if (changed) await this.upsertMissionDoc(doc);
-    }
-
-    // Update achievements
-    let achDoc = await this.getAchievementDoc(userId);
-    if (!achDoc) {
-      achDoc = this.initAchievementDoc(userId);
-    }
-
-    let achChanged = false;
-    for (const ach of achDoc.achievements) {
-      if (ach.unlocked) continue;
-
-      const def = ACHIEVEMENT_DEFS.find((d) => d.id === ach.id);
-      if (!def || def.eventType !== eventType) continue;
-
-      // For threshold achievements (vip_level, chip_balance, single_bet) use max value
-      const isAbsolute = ['vip_level', 'chip_balance', 'single_bet'].includes(eventType);
-      if (isAbsolute) {
-        ach.progress = Math.max(ach.progress, value);
-      } else {
-        ach.progress += value;
+      if (!ACHIEVEMENT_DEFS.some(def => events[def.eventType] > 0)) return;
+      const achievements = await this.getAchievementDoc(userId) ?? this.initAchievementDoc(userId);
+      let updated = false;
+      for (const ach of achievements.achievements) {
+        const def = ACHIEVEMENT_DEFS.find(d => d.id === ach.id);
+        if (ach.unlocked || !def || !(events[def.eventType] > 0)) continue;
+        const value = events[def.eventType];
+        const absolute = ['vip_level', 'chip_balance', 'single_bet', 'login_streak'].includes(def.eventType);
+        const progress = Math.min(ach.target, absolute ? Math.max(ach.progress, value) : ach.progress + value);
+        if (progress === ach.progress) continue;
+        ach.progress = progress;
+        if (progress === ach.target) {
+          ach.unlocked = true;
+          ach.unlockedAt = new Date().toISOString();
+        }
+        updated = true;
       }
-
-      if (ach.progress >= ach.target) {
-        ach.unlocked = true;
-        ach.unlockedAt = new Date().toISOString();
-      }
-      achChanged = true;
-    }
-
-    if (achChanged) await this.upsertAchievementDoc(achDoc);
+      if (updated) await this.upsertAchievementDoc(achievements);
+    }).catch(() => { console.error('Could not update mission progress'); });
   }
 
-  async claimReward(userId: string, missionId: string): Promise<{ reward: number }> {
-    // Check daily missions first
-    const doc = await this.getMissionDoc(userId);
-    if (!doc) throw new Error('No missions found');
-
-    let mission: MissionProgress | undefined;
-    let source: 'daily' | 'weekly' = 'daily';
-
-    mission = doc.dailyMissions.find((m) => m.templateId === missionId && m.completed && !m.claimed);
-    if (!mission) {
-      mission = doc.weeklyMissions.find((m) => m.templateId === missionId && m.completed && !m.claimed);
-      source = 'weekly';
-    }
-
-    // Also check achievements
-    if (!mission) {
-      const achDoc = await this.getAchievementDoc(userId);
-      if (achDoc) {
-        const ach = achDoc.achievements.find((a) => a.id === missionId && a.unlocked && !a.claimed);
-        if (ach) {
-          ach.claimed = true;
-          await this.upsertAchievementDoc(achDoc);
-          await this.addChipsToUser(userId, ach.reward);
-          return { reward: ach.reward };
-        }
+  claimReward(userId: string, missionId: string): Promise<{ reward: number }> {
+    return this.serial(userId, async () => {
+      const doc = await this.currentDoc(userId);
+      const daily = doc.dailyMissions.find(m => m.templateId === missionId);
+      const mission = daily ?? doc.weeklyMissions.find(m => m.templateId === missionId);
+      if (mission?.completed && !mission.claimed) {
+        await this.credit(userId, mission.templateId, daily ? doc.dailyDate : doc.weeklyStart, mission.reward);
+        mission.claimed = true;
+        await this.upsertMissionDoc(doc);
+        return { reward: mission.reward };
+      }
+      const achievements = await this.getAchievementDoc(userId);
+      const ach = achievements?.achievements.find(a => a.id === missionId);
+      if (achievements && ach?.unlocked && !ach.claimed) {
+        await this.credit(userId, ach.id, 'once', ach.reward);
+        ach.claimed = true;
+        await this.upsertAchievementDoc(achievements);
+        return { reward: ach.reward };
       }
       throw new Error('Mission not found or not claimable');
-    }
-
-    mission.claimed = true;
-    await this.upsertMissionDoc(doc);
-    await this.addChipsToUser(userId, mission.reward);
-    return { reward: mission.reward };
+    });
   }
 
-  private async addChipsToUser(userId: string, amount: number): Promise<void> {
-    const { resource: user } = await this.usersContainer.item(userId, userId).read();
-    if (!user) throw new Error('User not found');
-
-    user.chips = (user.chips || 0) + amount;
-    await this.usersContainer.item(userId, userId).replace(user);
+  private async credit(userId: string, template: string, period: string, amount: number) {
+    // One bounded receipt per template makes retry safe after an interrupted claim.
+    const receipt = `mission_${template}`;
+    try {
+      await this.usersContainer.item(userId, userId).patch({
+        condition: `FROM c WHERE NOT IS_DEFINED(c.${receipt}) OR c.${receipt} < "${period}"`,
+        operations: [
+          { op: 'set', path: `/${receipt}`, value: period },
+          { op: 'incr', path: '/chips', value: amount },
+        ],
+      });
+    } catch (error) {
+      if ((error as { code?: number }).code !== 412) throw error;
+    }
   }
 }
+
+export const missionService = new MissionService();

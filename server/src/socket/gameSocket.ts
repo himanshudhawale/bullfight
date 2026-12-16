@@ -47,6 +47,7 @@ export function setupGameSocket(
         throw error;
       }
       socket.userId = payload.sub;
+      socket.data.userId = payload.sub;
       socket.sessionId = payload.sid;
       socket.tokenExpiresAt = payload.exp * 1000;
       next();

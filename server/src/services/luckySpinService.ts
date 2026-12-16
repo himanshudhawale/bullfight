@@ -93,6 +93,9 @@ export interface SpinOutcome {
 /* ------------------------------------------------------------------ */
 
 export class LuckySpinService {
+  private spinning = new Set<string>();
+  private jackpotInProgress = false;
+
   private get dataContainer(): Container {
     return getContainer('data');
   }
@@ -114,8 +117,8 @@ export class LuckySpinService {
         .item(docId, userId)
         .read<UserSpinState>();
       if (resource) return resource;
-    } catch {
-      // not found — create default
+    } catch (error) {
+      if ((error as { code?: number }).code !== 404) throw error;
     }
     return {
       id: docId,
@@ -128,18 +131,14 @@ export class LuckySpinService {
     };
   }
 
-  private async saveUserSpinState(state: UserSpinState): Promise<void> {
-    await this.dataContainer.items.upsert(state);
-  }
-
   private async getJackpotDoc(): Promise<JackpotDoc> {
     try {
       const { resource } = await this.dataContainer
         .item(JACKPOT_DOC_ID, JACKPOT_DOC_ID)
         .read<JackpotDoc>();
       if (resource) return resource;
-    } catch {
-      // not found
+    } catch (error) {
+      if ((error as { code?: number }).code !== 404) throw error;
     }
     const doc: JackpotDoc = {
       id: JACKPOT_DOC_ID,
@@ -151,15 +150,14 @@ export class LuckySpinService {
     return doc;
   }
 
-  private async getUserVipLevel(userId: string): Promise<number> {
-    try {
-      const { resource } = await this.usersContainer
-        .item(userId, userId)
-        .read<{ vipLevel?: number }>();
-      return resource?.vipLevel ?? 1;
-    } catch {
-      return 1;
-    }
+  private async getPlayer(userId: string) {
+    const { resource: user } = await this.usersContainer.item(userId, userId).read<{
+      vipLevel?: number; chips: number; spinState?: UserSpinState;
+    }>();
+    if (!user) throw new Error('User not found');
+    // Existing players may still have their last cooldown in a separate document.
+    const state = user.spinState ?? await this.getUserSpinState(userId);
+    return { user, state, vipLevel: user.vipLevel ?? 0 };
   }
 
   /** Reset daily counters if the date has rolled over. */
@@ -210,10 +208,9 @@ export class LuckySpinService {
   /* ---------- public API ----------------------------------------- */
 
   async getStatus(userId: string): Promise<SpinStatus> {
-    const [state, jackpotDoc, vipLevel] = await Promise.all([
-      this.getUserSpinState(userId),
+    const [{ state, vipLevel }, jackpotDoc] = await Promise.all([
+      this.getPlayer(userId),
       this.getJackpotDoc(),
-      this.getUserVipLevel(userId),
     ]);
 
     const { remaining, nextFreeAt } = this.computeFreeSpins(state, vipLevel);
@@ -227,15 +224,17 @@ export class LuckySpinService {
   }
 
   async spin(userId: string, useFree: boolean): Promise<SpinOutcome> {
-    const [state, jackpotDoc, vipLevel, userDoc] = await Promise.all([
-      this.getUserSpinState(userId),
-      this.getJackpotDoc(),
-      this.getUserVipLevel(userId),
-      this.usersContainer.item(userId, userId).read(),
-    ]);
+    if (this.spinning.has(userId)) throw new Error('Spin already in progress');
+    this.spinning.add(userId);
+    try {
+      return await this.performSpin(userId, useFree);
+    } finally {
+      this.spinning.delete(userId);
+    }
+  }
 
-    const user = userDoc.resource;
-    if (!user) throw new Error('User not found');
+  private async performSpin(userId: string, useFree: boolean): Promise<SpinOutcome> {
+    const { user, state, vipLevel } = await this.getPlayer(userId);
 
     this.resetIfNewDay(state);
 
@@ -264,28 +263,42 @@ export class LuckySpinService {
       if ((user.chips || 0) < PAID_SPIN_COST) {
         throw new Error('Not enough chips for a paid spin');
       }
-      user.chips = (user.chips || 0) - PAID_SPIN_COST;
     }
 
     /* --- determine outcome --------------------------------------- */
     const segmentIndex = this.pickSegment();
     const segment = SPIN_SEGMENTS[segmentIndex];
 
+    const { isJackpot } = segment;
+    const cost = useFree ? 0 : PAID_SPIN_COST;
     let reward: number;
-    let isJackpot = false;
-
-    if (segment.isJackpot) {
-      reward = jackpotDoc.amount;
-      isJackpot = true;
-      // reset jackpot pool
-      jackpotDoc.amount = JACKPOT_MIN;
-    } else {
-      reward = segment.reward;
+    let jackpotAmount: number;
+    let newBalance: number;
+    if (isJackpot && this.jackpotInProgress) throw new Error('Spin already in progress');
+    if (isJackpot) this.jackpotInProgress = true;
+    try {
+      // Read the latest pool under the single-server award lock.
+      jackpotAmount = (await this.getJackpotDoc()).amount;
+      reward = isJackpot ? jackpotAmount : segment.reward;
+      // Consume the free spin and credit the player in a single conditional write.
+      const { resource: balance } = await this.usersContainer.item(userId, userId).patch({
+        condition: useFree ? `FROM c WHERE c._etag = ${JSON.stringify(user._etag)}` : `FROM c WHERE c.chips >= ${cost}`,
+        operations: [
+          ...(useFree ? [{ op: 'set' as const, path: '/spinState', value: state }] : []),
+          { op: 'incr', path: '/chips', value: reward - cost },
+        ],
+      });
+      newBalance = balance!.chips;
+      if (isJackpot && reward !== JACKPOT_MIN) {
+        // Keep any contributions received while the player was being credited.
+        const { resource: pool } = await this.dataContainer.item(JACKPOT_DOC_ID, JACKPOT_DOC_ID).patch([
+          { op: 'incr', path: '/amount', value: JACKPOT_MIN - reward },
+        ]);
+        jackpotAmount = pool?.amount ?? JACKPOT_MIN;
+      }
+    } finally {
+      if (isJackpot) this.jackpotInProgress = false;
     }
-
-    user.chips = (user.chips || 0) + reward;
-
-    /* --- persist everything -------------------------------------- */
     const spinResultDoc: SpinResult = {
       id: `spin_${userId}_${Date.now()}`,
       userId,
@@ -298,21 +311,17 @@ export class LuckySpinService {
       timestamp: Date.now(),
       ttl: SPIN_TTL_SECONDS,
     };
-
-    await Promise.all([
-      this.saveUserSpinState(state),
-      this.dataContainer.items.upsert(jackpotDoc),
-      this.usersContainer.item(userId, userId).replace(user),
-      this.dataContainer.items.create(spinResultDoc),
-    ]);
+    await this.dataContainer.items.create(spinResultDoc).catch(() => {
+      console.error('Spin credited but history could not be saved');
+    });
 
     return {
       segmentIndex,
       segmentLabel: segment.label,
       reward,
       isJackpot,
-      newBalance: user.chips,
-      jackpotAmount: jackpotDoc.amount,
+      newBalance,
+      jackpotAmount,
     };
   }
 
@@ -321,9 +330,10 @@ export class LuckySpinService {
     const contribution = Math.floor(amount * 0.01);
     if (contribution <= 0) return;
 
-    const doc = await this.getJackpotDoc();
-    doc.amount += contribution;
-    await this.dataContainer.items.upsert(doc);
+    await this.getJackpotDoc();
+    await this.dataContainer.item(JACKPOT_DOC_ID, JACKPOT_DOC_ID).patch([
+      { op: 'incr', path: '/amount', value: contribution },
+    ]);
   }
 
   /** Return the last 20 spins for a user. */

@@ -150,8 +150,8 @@ class SocketService {
   }
 
   // ---- Chat / DM ----
-  sendMessage(toUserId: string, text: string): void {
-    this.socket?.emit('send_message', { toUserId, text });
+  sendMessage(toUserId: string, text: string, cb: (result: { ok: boolean; error?: string }) => void): void {
+    void this.request('send_message', { toUserId, text }, cb);
   }
 
   getChatHistory(withUserId: string, limit = 50): void {
@@ -230,16 +230,16 @@ class SocketService {
   }
 
   // ---- Club Chat ----
-  joinClubChat(clubId: string): void {
-    this.socket?.emit('club:join_chat', { clubId });
+  joinClubChat(clubId: string, cb: (res: { ok: boolean }) => void): void {
+    void this.request('club:join_chat', { clubId }, cb);
   }
 
   leaveClubChat(clubId: string): void {
     this.socket?.emit('club:leave_chat', { clubId });
   }
 
-  sendClubChat(clubId: string, message: string): void {
-    this.socket?.emit('club:chat', { clubId, message });
+  sendClubChat(clubId: string, message: string, cb: (res: { ok: boolean }) => void): void {
+    void this.request('club:chat', { clubId, message }, cb);
   }
 
   // ---- Listeners ----

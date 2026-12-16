@@ -32,11 +32,6 @@ import PremiumIcon, { getIconSymbol, getIconColor } from '../../components/Premi
 const ASSETS = {
   tableBg: require('../../../assets/game/bg_arena.png'),
   fxOverlay: require('../../../assets/game/fx_particles_overlay.png'),
-  panelS: require('../../../assets/game/panel_small.png'),
-  panelM: require('../../../assets/game/panel_medium.png'),
-  panelL: require('../../../assets/game/panel_large.png'),
-  playerA: require('../../../assets/game/male_player.png'),
-  playerB: require('../../../assets/game/female_player.png'),
   vsBadge: null as any,
   chipIcon: null as any,
   backButton: null as any,
@@ -45,13 +40,10 @@ const ASSETS = {
   winBtnLeft: null as any,
   winBtnRight: null as any,
   betCellBg: null as any,
-  btnBetBase: require('../../../assets/game/btn_bet_option_base.png'),
-  btnBetSelected: require('../../../assets/game/btn_bet_option_selected.png'),
   loadingScreen: null as any,
   confettiParticle: null as any,
   timerRing: null as any,
   emotePickerBg: null as any,
-  emotes: {} as Record<string, any>,
 };
 
 // ---------------------------------------------------------------------------
@@ -210,12 +202,6 @@ for (const h of HAND_GRID.flat()) HAND_ICON_MAP[h.key] = h.icon;
 const PRESET_CHIPS = [100, 500, 1_000, 5_000, 10_000, 50_000];
 
 const STAGE_MAX_COUNTDOWN = 15; // seconds, used to compute progress ring %
-
-const EMOTE_EMOJI: Record<string, string> = {
-  rose: '🌹', lips: '💋', tomato: '🍅', bomb: '💣', firework: '🎆',
-  eraser: '🧽', hammer: '🔨', egg: '🥚', horn: '📯', pie: '🥧',
-  beer: '🍺', thumbsup: '👍',
-};
 
 const CONFETTI_COLORS = ['#DAA520', '#26D95C', '#E74C3C', '#FF69B4', '#00BFFF', '#FF8C00', '#9B59B6'];
 
@@ -1087,7 +1073,7 @@ function EmotePickerModal({
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={s.modalOverlay}>
-        <View style={[s.modalCard, { width: wp(340) }]}>
+        <ScrollView style={[s.modalCard, { width: '95%', maxWidth: 520, maxHeight: '95%' }]}>
           <Text style={s.modalTitle}>Send Emote</Text>
           <View style={s.emoteGrid}>
             {EMOTE_LIST.map((emote) => {
@@ -1099,12 +1085,8 @@ function EmotePickerModal({
                   disabled={!canAfford && emote.cost > 0}
                   onPress={() => onSelect(emote.id)}
                 >
-                  {ASSETS.emotes[emote.id] ? (
-                    <Image source={ASSETS.emotes[emote.id]} style={s.emoteImg} />
-                  ) : (
-                    <Text style={s.emoteEmoji}>{EMOTE_EMOJI[emote.id] ?? '❓'}</Text>
-                  )}
-                  <Text style={s.emoteLabel}>{emote.label}</Text>
+                  <Text style={s.emoteEmoji}>{emote.label}</Text>
+                  <Text style={s.emoteLabel}>{emote.id}</Text>
                   {emote.cost > 0 && (
                     <Text style={s.emoteCost}>{formatChips(emote.cost)}</Text>
                   )}
@@ -1115,7 +1097,7 @@ function EmotePickerModal({
           <TouchableOpacity style={[s.modalCancelBtn, { marginTop: 12 }]} onPress={onClose}>
             <Text style={s.modalCancelText}>Cancel</Text>
           </TouchableOpacity>
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -1350,13 +1332,14 @@ export default function GameScreen() {
 
         const onEmoteReceived = ({ emoteId, target }: { fromUserId: string; emoteId: string; target: 'a' | 'b' }) => {
           if (!mounted) return;
+          emoteAnim.stopAnimation();
           setActiveEmote({ emoteId, target });
           emoteAnim.setValue(0);
           Animated.sequence([
             Animated.timing(emoteAnim, { toValue: 1, duration: 400, useNativeDriver: true }),
             Animated.delay(1200),
             Animated.timing(emoteAnim, { toValue: 0, duration: 300, useNativeDriver: true }),
-          ]).start(() => setActiveEmote(null));
+          ]).start(({ finished }) => { if (finished) setActiveEmote(null); });
         };
 
         // Server-push: New round started
@@ -1605,9 +1588,14 @@ export default function GameScreen() {
   }, [tier, navigation]);
 
   const handleSendEmote = useCallback((emoteId: string) => {
+    if (!socketService.getSocket()?.connected) {
+      setEmotePickerVisible(false);
+      toast.show('Reconnect to send emotes', C.red);
+      return;
+    }
     socketService.sendEmote(tier, emoteId, emoteTarget);
     setEmotePickerVisible(false);
-  }, [tier, emoteTarget]);
+  }, [tier, emoteTarget, toast]);
 
   // --------------------------------------------------
   // Derived values
@@ -1654,6 +1642,13 @@ export default function GameScreen() {
           accessibilityRole="button" accessibilityLabel="Back to lobby" hitSlop={8}>
           <Text style={s.backBtnText}>◀ BACK</Text>
         </TouchableOpacity>
+        {(['a', 'b'] as const).map(side => (
+          <TouchableOpacity key={side} style={s.emoteBtn} disabled={!connected}
+            accessibilityRole="button" accessibilityLabel={`Send emote to ${side.toUpperCase()}`}
+            onPress={() => { setEmoteTarget(side); setEmotePickerVisible(true); }}>
+            <Text style={s.emoteBtnText}>{side.toUpperCase()} 😊</Text>
+          </TouchableOpacity>
+        ))}
         <View style={{ flex: 1 }} />
         <View style={s.chipBalance}>
           <PremiumIcon name="coin" size={16} />
@@ -1721,7 +1716,14 @@ export default function GameScreen() {
             />
           </View>
 
-          {/* Ambient floating particles */}
+          {activeEmote && (
+            <Animated.Text pointerEvents="none" style={[s.emoteFloater, {
+              left: activeEmote.target === 'a' ? '22%' : '72%', opacity: emoteAnim,
+              transform: [{ translateY: emoteAnim.interpolate({ inputRange: [0, 1], outputRange: [26, 0] }) }],
+            }]}>
+              {EMOTE_LIST.find(item => item.id === activeEmote.emoteId)?.label}
+            </Animated.Text>
+          )}
 
           {/* Pot Display */}
           <View style={s.potContainer}>
@@ -1899,6 +1901,8 @@ export default function GameScreen() {
         onClose={() => setBetModal((prev) => ({ ...prev, visible: false }))}
       />
 
+      <EmotePickerModal visible={emotePickerVisible} chips={chips}
+        onSelect={handleSendEmote} onClose={() => setEmotePickerVisible(false)} />
       {/* ============ TOAST ============ */}
       {toast.component}
     </View>
@@ -1983,7 +1987,7 @@ const s = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'flex-end',
     paddingHorizontal: wp(14),
-    paddingVertical: hp(8),
+    paddingVertical: 0,
     backgroundColor: 'rgba(8, 8, 16, 0.7)',
   },
   backBtn: {
@@ -3019,11 +3023,12 @@ const s = StyleSheet.create({
 
   // ---- Emotes ----
   emoteBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    minHeight: 44,
+    justifyContent: 'center',
   },
   emoteBtnText: {
-    fontSize: wp(18),
+    color: C.gold, fontSize: 15, fontWeight: '700',
   },
   emoteGrid: {
     flexDirection: 'row',
@@ -3051,7 +3056,7 @@ const s = StyleSheet.create({
   },
   emoteLabel: {
     color: C.textSec,
-    fontSize: wp(8),
+    fontSize: 11,
     marginTop: 2,
   },
   emoteCost: {
@@ -3061,8 +3066,8 @@ const s = StyleSheet.create({
   },
   emoteFloater: {
     position: 'absolute',
-    top: -10,
-    alignSelf: 'center',
+    top: 0,
+    fontSize: 32,
     zIndex: 100,
   },
 

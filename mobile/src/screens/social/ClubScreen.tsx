@@ -37,8 +37,9 @@ interface ClubMember {
 
 interface ChatMsg {
   id: string;
-  userId: string;
-  displayName: string;
+  clubId: string;
+  senderUserId: string;
+  senderDisplayName: string;
   message: string;
   createdAt: string;
 }
@@ -263,12 +264,9 @@ function ClubDetailView({ clubId, onBack }: { clubId: string; onBack: () => void
     setLoading(false);
   }, [clubId]);
 
-  const loadChat = useCallback(async () => {
-    try {
-      const data = await api.getClubChat(clubId);
-      setChatMessages(data.messages ?? data ?? []);
-    } catch {}
-  }, [clubId]);
+  const [chatReady, setChatReady] = useState(false);
+  const [chatError, setChatError] = useState('');
+  const [sending, setSending] = useState(false);
 
   const loadRankings = useCallback(async () => {
     try {
@@ -280,36 +278,56 @@ function ClubDetailView({ clubId, onBack }: { clubId: string; onBack: () => void
   useEffect(() => { loadClub(); }, [loadClub]);
 
   useEffect(() => {
-    if (subTab === 'chat') { loadChat(); socketService.joinClubChat(clubId); }
     if (subTab === 'rankings') loadRankings();
-    return () => { socketService.leaveClubChat(clubId); };
-  }, [subTab, clubId, loadChat, loadRankings]);
+  }, [subTab, loadRankings]);
 
   // Socket listener for live chat
   useEffect(() => {
+    if (subTab !== 'chat') return;
+    let active = true;
+    const join = () => socketService.joinClubChat(clubId, async result => {
+      if (!active) return;
+      if (!result.ok) { setChatError('Unable to join chat. Reopen to retry.'); return; }
+      setChatReady(true);
+      setChatError('');
+      try {
+        const history: ChatMsg[] = await api.getClubChat(clubId);
+        if (active) setChatMessages(prev => [...history, ...prev.filter(m => !history.some(h => h.id === m.id))]);
+      } catch {
+        if (active) setChatError('Could not load chat history.');
+      }
+    });
     const onMsg = (msg: ChatMsg) => {
-      if (msg.userId !== currentUser?.id) {
-        setChatMessages((prev) => [...prev, msg]);
+      if (msg.clubId === clubId) {
+        setChatMessages(prev => prev.some(m => m.id === msg.id) ? prev : [...prev, msg]);
         setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
       }
     };
+    const offline = () => { setChatReady(false); setChatError('Reconnecting...'); };
     socketService.on('club:chat', onMsg);
-    return () => { socketService.off('club:chat', onMsg); };
-  }, [currentUser?.id]);
+    socketService.on('connect', join);
+    socketService.on('disconnect', offline);
+    if (socketService.getSocket()?.connected) join();
+    else void socketService.connect().catch(() => { if (active) setChatError('Unable to connect to chat.'); });
+    return () => {
+      active = false;
+      setChatReady(false);
+      socketService.off('club:chat', onMsg);
+      socketService.off('connect', join);
+      socketService.off('disconnect', offline);
+      socketService.leaveClubChat(clubId);
+    };
+  }, [clubId, subTab]);
 
   const sendChat = () => {
-    if (!chatText.trim()) return;
-    socketService.sendClubChat(clubId, chatText.trim());
-    const outgoing: ChatMsg = {
-      id: Date.now().toString(),
-      userId: currentUser?.id ?? '',
-      displayName: currentUser?.displayName ?? 'You',
-      message: chatText.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    setChatMessages((prev) => [...prev, outgoing]);
-    setChatText('');
-    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
+    if (!chatReady || sending || !chatText.trim()) return;
+    setSending(true);
+    setChatError('');
+    socketService.sendClubChat(clubId, chatText.trim(), result => {
+      setSending(false);
+      if (result.ok) setChatText('');
+      else setChatError('Could not confirm delivery. Check your conversation.');
+    });
   };
 
   const handleKick = (userId: string, name: string) => {
@@ -444,10 +462,10 @@ function ClubDetailView({ clubId, onBack }: { clubId: string; onBack: () => void
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={hp(100)}>
           <ScrollView ref={scrollRef} style={{ flex: 1 }} contentContainerStyle={{ paddingVertical: hp(8), paddingHorizontal: wp(4) }}>
             {chatMessages.map((m) => {
-              const isMine = m.userId === currentUser?.id;
+              const isMine = m.senderUserId === currentUser?.id;
               return (
                 <View key={m.id} style={[s.msgRow, isMine ? s.msgRowRight : s.msgRowLeft]}>
-                  {!isMine && <Text style={s.msgSender}>{m.displayName}</Text>}
+                  {!isMine && <Text style={s.msgSender}>{m.senderDisplayName}</Text>}
                   <View style={[s.msgBubble, isMine ? s.msgBubbleMine : s.msgBubbleTheirs]}>
                     <Text style={s.msgText}>{m.message}</Text>
                     <Text style={s.msgTime}>{formatTime(m.createdAt)}</Text>
@@ -457,8 +475,9 @@ function ClubDetailView({ clubId, onBack }: { clubId: string; onBack: () => void
             })}
             {chatMessages.length === 0 && <Text style={s.emptyText}>No messages yet. Say hello!</Text>}
           </ScrollView>
+          {!!chatError && <Text style={{ color: colors.error }}>{chatError}</Text>}
           <View style={s.chatInputRow}>
-            <TextInput style={s.chatInput} value={chatText} onChangeText={setChatText}
+            <TextInput style={s.chatInput} value={chatText} onChangeText={setChatText} maxLength={500} editable={chatReady && !sending}
               placeholder="Type a message..." placeholderTextColor={colors.textMuted}
               onSubmitEditing={sendChat} returnKeyType="send" />
             <TouchableOpacity onPress={sendChat} style={s.chatSendBtn}>
@@ -540,7 +559,7 @@ export default function ClubScreen() {
 
   const loadMyClubs = useCallback(async () => {
     try {
-      const data = await api.getClubs({ search: '', page: 1 });
+      const data = await api.getClubs({ mine: true });
       const clubs: Club[] = data.clubs ?? data ?? [];
       setMyClubs(clubs.filter((c: any) => c.myRole));
     } catch {}

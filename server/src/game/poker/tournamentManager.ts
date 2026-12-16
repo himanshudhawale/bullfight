@@ -2,6 +2,7 @@ import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Tournament, TournamentConfig, DEFAULT_SNG_BLINDS, SNG_6_PAYOUT, SNG_9_PAYOUT, BlindLevel } from './tournament';
 import { getContainer } from '../../config/cosmos';
 import { PokerTable } from './pokerTable';
+import { missionService } from '../../services/missionService';
 
 interface AuthSocket extends Socket {
   userId?: string;
@@ -408,6 +409,9 @@ export class TournamentManager {
         }
       }
 
+      void missionService.record(result.userId, {
+        play_tournament: 1, win_tournament: result.place === 1 ? 1 : 0, earn_chips: result.prize,
+      });
       // Persist result
       try {
         await dataContainer.items.create({

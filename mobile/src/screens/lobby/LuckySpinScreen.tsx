@@ -7,10 +7,9 @@ import {
   ScrollView,
   Animated,
   Easing,
-  Dimensions,
   Modal,
-  FlatList,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import {
@@ -27,8 +26,7 @@ import { useAuthStore } from '../../stores/authStore';
 import { api } from '../../services/api';
 import PremiumIcon from '../../components/PremiumIcon';
 
-const { width: SW } = Dimensions.get('window');
-const WHEEL_SIZE = wp(80);
+const WHEEL_SIZE = wp(300);
 const NUM_SEGMENTS = 8;
 const SEGMENT_ANGLE = 360 / NUM_SEGMENTS;
 
@@ -41,12 +39,12 @@ const SEGMENTS = [
   { label: '10K', reward: 10000, color: '#1A3A6C' },
   { label: '25K', reward: 25000, color: '#5C2D82' },
   { label: '50K', reward: 50000, color: '#8B6914' },
-  { label: '🎰 JACKPOT', reward: 0, color: '#B8941F' },
+  { label: 'JACKPOT', reward: 0, color: '#936523' },
 ];
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 interface SpinStatus {
-  nextFreeSpinAt: string | null;
+  nextFreeSpinAt: number | null;
   freeSpinsRemaining: number;
   jackpotAmount: number;
 }
@@ -63,7 +61,7 @@ interface HistoryItem {
   segmentIndex: number;
   reward: number;
   isJackpot: boolean;
-  createdAt: string;
+  timestamp: number;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -87,21 +85,10 @@ function WheelSegment({ index }: { index: number }) {
   const rotation = SEGMENT_ANGLE * index;
   return (
     <View
-      style={[
-        $.segmentWrap,
-        {
-          transform: [
-            { rotate: `${rotation}deg` },
-            { translateY: -WHEEL_SIZE / 4 },
-          ],
-        },
-      ]}
+      style={[$.segmentWrap, { transform: [{ rotate: `${rotation}deg` }] }]}
     >
-      <View style={[$.segment, { backgroundColor: seg.color }]}>
-        <Text style={$.segmentLabel} numberOfLines={1}>
-          {seg.label}
-        </Text>
-      </View>
+      <View style={[$.segment, { borderTopColor: seg.color }]} />
+      <Text style={$.segmentLabel} numberOfLines={1}>{seg.label}</Text>
     </View>
   );
 }
@@ -142,7 +129,7 @@ function ResultModal({
   if (!result) return null;
 
   return (
-    <Modal transparent visible={visible} animationType="fade">
+    <Modal transparent visible={visible} animationType="fade" onRequestClose={onCollect}>
       <View style={$.modalOverlay}>
         <Animated.View
           style={[$.modalCard, { transform: [{ scale: scaleAnim }] }]}
@@ -155,7 +142,7 @@ function ResultModal({
               <>
                 <Text style={$.jackpotWinTitle}>🎰 JACKPOT! 🎰</Text>
                 <Text style={$.jackpotWinAmount}>
-                  {formatChips(result.jackpotAmount ?? result.reward)}
+                  {result.reward.toLocaleString()}
                 </Text>
                 <Text style={$.jackpotWinSub}>chips</Text>
               </>
@@ -184,7 +171,7 @@ function ResultModal({
 
 // ── History Row ───────────────────────────────────────────────────────────────
 function HistoryRow({ item }: { item: HistoryItem }) {
-  const d = new Date(item.createdAt);
+  const d = new Date(item.timestamp);
   return (
     <View style={$.histRow}>
       <Text style={$.histDate}>
@@ -202,11 +189,13 @@ function HistoryRow({ item }: { item: HistoryItem }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 export default function LuckySpinScreen() {
   const navigation = useNavigation();
-  const user = useAuthStore((s) => s.user);
+  const loadUser = useAuthStore((s) => s.loadUser);
 
   // State
   const [status, setStatus] = useState<SpinStatus | null>(null);
-  const [jackpot, setJackpot] = useState(0);
+  const [jackpot, setJackpot] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const busy = useRef(false);
   const [spinning, setSpinning] = useState(false);
   const [result, setResult] = useState<SpinResult | null>(null);
   const [showResult, setShowResult] = useState(false);
@@ -245,17 +234,19 @@ export default function LuckySpinScreen() {
 
   // ── Fetch data on focus ───────────────────────────────────────────────────
   const loadData = useCallback(async () => {
+    setLoading(true);
+    setError('');
     try {
-      const [s, j, h] = await Promise.all([
+      const [s, h] = await Promise.all([
         api.getSpinStatus(),
-        api.getJackpot(),
         api.getSpinHistory(),
       ]);
       setStatus(s);
-      setJackpot(j.amount ?? 0);
+      setJackpot(s.jackpotAmount);
       setHistory(h.slice(0, 10));
-    } catch (e) {
-      console.warn('LuckySpin: failed to load data', e);
+    } catch {
+      setStatus(null);
+      setError('Could not load spin details. Please retry.');
     } finally {
       setLoading(false);
     }
@@ -272,7 +263,7 @@ export default function LuckySpinScreen() {
     const id = setInterval(async () => {
       try {
         const j = await api.getJackpot();
-        setJackpot(j.amount ?? 0);
+        setJackpot(j.jackpotAmount);
       } catch {}
     }, 30_000);
     return () => clearInterval(id);
@@ -284,38 +275,34 @@ export default function LuckySpinScreen() {
       setCountdown('');
       return;
     }
+    const next = status.nextFreeSpinAt;
     const tick = () => {
-      const ms = new Date(status.nextFreeSpinAt!).getTime() - Date.now();
+      const ms = next - Date.now();
       if (ms <= 0) {
+        clearInterval(id);
         setCountdown('');
         loadData(); // refresh — free spin now available
       } else {
         setCountdown(formatCountdown(ms));
       }
     };
-    tick();
     const id = setInterval(tick, 1000);
+    tick();
     return () => clearInterval(id);
   }, [status, hasFree, loadData]);
 
   // ── Spin handler ──────────────────────────────────────────────────────────
   const handleSpin = async () => {
-    if (spinning || loading) return;
+    if (busy.current || spinning || loading || !status) return;
+    busy.current = true;
+    setError('');
     setSpinning(true);
 
     try {
       const res: SpinResult = await api.spin(hasFree);
 
-      // Calculate target rotation: at least 5 full spins + offset to land on segment
-      // Segment 0 is at the top. The pointer is at top, so segment i center is at
-      // i * SEGMENT_ANGLE degrees clockwise.  We spin clockwise, so we need the
-      // wheel to stop with segment `res.segmentIndex` under the pointer.
-      const targetSegAngle = res.segmentIndex * SEGMENT_ANGLE + SEGMENT_ANGLE / 2;
-      const fullSpins = 360 * 5;
-      // We rotate the wheel, pointer is at top (0°). To land on segment i,
-      // the wheel must rotate so that segment i is at top = 360 - targetSegAngle.
-      const landAngle = 360 - targetSegAngle;
-      const totalRotation = currentRotation.current + fullSpins + landAngle;
+      // Segment zero is centered under the pointer. Land at an absolute angle on every spin.
+      const totalRotation = 360 * 6 - res.segmentIndex * SEGMENT_ANGLE;
 
       // Normalise for the next spin
       spinAnim.setValue(currentRotation.current);
@@ -326,12 +313,15 @@ export default function LuckySpinScreen() {
         useNativeDriver: true,
       }).start(() => {
         currentRotation.current = totalRotation % 360;
+        setJackpot(res.jackpotAmount ?? null);
         setResult(res);
         setShowResult(true);
         setSpinning(false);
       });
     } catch (e: any) {
-      console.warn('Spin failed', e);
+      busy.current = false;
+      setStatus(null);
+      setError(e.response?.data?.error || 'Spin could not be confirmed. Refresh before trying again.');
       setSpinning(false);
     }
   };
@@ -339,7 +329,9 @@ export default function LuckySpinScreen() {
   const handleCollect = () => {
     setShowResult(false);
     setResult(null);
-    loadData(); // refresh status & balance
+    busy.current = false;
+    void loadData();
+    void loadUser();
   };
 
   // ── Wheel rotation interpolation ──────────────────────────────────────────
@@ -350,7 +342,7 @@ export default function LuckySpinScreen() {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <View style={$.root}>
+    <SafeAreaView style={$.root}>
       <LinearGradient
         colors={gradients.background as [string, string, ...string[]]}
         style={StyleSheet.absoluteFill}
@@ -363,13 +355,14 @@ export default function LuckySpinScreen() {
         {/* Header */}
         <View style={$.header}>
           <TouchableOpacity
+            accessibilityLabel="Back" accessibilityRole="button"
             onPress={() => navigation.goBack()}
             style={$.backBtn}
           >
             <PremiumIcon name="arrow-left" size={22} />
           </TouchableOpacity>
           <Text style={$.title}>Lucky Spin</Text>
-          <View style={{ width: wp(10) }} />
+          <View style={{ width: 44 }} />
         </View>
 
         {/* Jackpot display */}
@@ -381,7 +374,7 @@ export default function LuckySpinScreen() {
             style={$.jackpotGradient}
           >
             <Text style={$.jackpotLabel}>💰 JACKPOT</Text>
-            <Text style={$.jackpotAmount}>{formatChips(jackpot)}</Text>
+            <Text style={$.jackpotAmount}>{jackpot?.toLocaleString() ?? '...'}</Text>
           </LinearGradient>
         </Animated.View>
 
@@ -409,7 +402,8 @@ export default function LuckySpinScreen() {
         {/* Spin controls */}
         <View style={$.controls}>
           <TouchableOpacity
-            onPress={handleSpin}
+            accessibilityRole="button"
+            onPress={error ? loadData : handleSpin}
             disabled={spinning || loading}
             activeOpacity={0.8}
           >
@@ -422,7 +416,7 @@ export default function LuckySpinScreen() {
               style={$.spinBtn}
             >
               <Text style={$.spinBtnText}>
-                {spinning ? 'Spinning…' : 'SPIN!'}
+                {loading ? 'Loading...' : error ? 'Refresh' : spinning ? 'Spinning…' : 'SPIN!'}
               </Text>
               {hasFree && !spinning && (
                 <View style={$.freeBadge}>
@@ -433,9 +427,9 @@ export default function LuckySpinScreen() {
           </TouchableOpacity>
 
           <Text style={$.costText}>
-            {hasFree
+            {error || (loading ? '' : hasFree
               ? `Free spin! (${status?.freeSpinsRemaining} remaining)`
-              : '5,000 chips per spin'}
+              : '5,000 chips per spin')}
           </Text>
 
           {countdown !== '' && (
@@ -461,12 +455,7 @@ export default function LuckySpinScreen() {
             {history.length === 0 ? (
               <Text style={$.histEmpty}>No spins yet</Text>
             ) : (
-              <FlatList
-                data={history}
-                keyExtractor={(_, i) => String(i)}
-                renderItem={({ item }) => <HistoryRow item={item} />}
-                scrollEnabled={false}
-              />
+              history.map(item => <HistoryRow key={item.timestamp} item={item} />)
             )}
           </View>
         )}
@@ -478,7 +467,7 @@ export default function LuckySpinScreen() {
         result={result}
         onCollect={handleCollect}
       />
-    </View>
+    </SafeAreaView>
   );
 }
 
@@ -506,8 +495,8 @@ const $ = StyleSheet.create({
     paddingBottom: spacing.sm,
   },
   backBtn: {
-    width: wp(10),
-    height: wp(10),
+    width: 44,
+    height: 44,
     borderRadius: borderRadius.full,
     backgroundColor: colors.surface,
     alignItems: 'center',
@@ -550,8 +539,8 @@ const $ = StyleSheet.create({
   // Wheel area
   wheelArea: {
     marginTop: spacing.lg,
-    width: WHEEL_SIZE + wp(6),
-    height: WHEEL_SIZE + wp(6),
+    width: WHEEL_SIZE + 20,
+    height: WHEEL_SIZE + 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -577,22 +566,22 @@ const $ = StyleSheet.create({
 
   // Individual segment
   segmentWrap: {
-    position: 'absolute',
-    width: WHEEL_SIZE * 0.42,
-    height: WHEEL_SIZE / 2,
+    ...StyleSheet.absoluteFillObject,
     alignItems: 'center',
-    transformOrigin: 'center bottom',
   },
   segment: {
-    width: '100%',
-    height: WHEEL_SIZE / 4,
-    borderTopLeftRadius: 6,
-    borderTopRightRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
+    position: 'absolute',
+    width: 0,
+    height: 0,
+    borderTopWidth: (WHEEL_SIZE - 8) / 2,
+    borderLeftWidth: (WHEEL_SIZE - 8) / 2 * Math.tan(Math.PI / NUM_SEGMENTS),
+    borderRightWidth: (WHEEL_SIZE - 8) / 2 * Math.tan(Math.PI / NUM_SEGMENTS),
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
   },
   segmentLabel: {
-    fontSize: fs(11),
+    marginTop: WHEEL_SIZE * 0.10,
+    fontSize: fs(13),
     fontWeight: '800',
     color: '#FFF',
     textAlign: 'center',
@@ -608,9 +597,9 @@ const $ = StyleSheet.create({
   pointer: {
     width: 0,
     height: 0,
-    borderLeftWidth: wp(3),
-    borderRightWidth: wp(3),
-    borderTopWidth: wp(5),
+    borderLeftWidth: 12,
+    borderRightWidth: 12,
+    borderTopWidth: 26,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
     borderTopColor: colors.primary,
@@ -639,8 +628,8 @@ const $ = StyleSheet.create({
     marginTop: spacing.lg,
   },
   spinBtn: {
-    width: wp(55),
-    height: hp(6.5),
+    width: wp(235),
+    minHeight: 54,
     borderRadius: borderRadius.full,
     alignItems: 'center',
     justifyContent: 'center',
@@ -667,6 +656,8 @@ const $ = StyleSheet.create({
     color: '#FFF',
   },
   costText: {
+    textAlign: 'center',
+    paddingHorizontal: 16,
     fontSize: fs(13),
     color: colors.textSecondary,
     marginTop: spacing.sm,
@@ -693,7 +684,7 @@ const $ = StyleSheet.create({
     fontWeight: '600',
   },
   histList: {
-    width: wp(90),
+    width: '92%',
     marginTop: spacing.sm,
     backgroundColor: colors.surface,
     borderRadius: borderRadius.md,
@@ -735,7 +726,8 @@ const $ = StyleSheet.create({
     justifyContent: 'center',
   },
   modalCard: {
-    width: wp(80),
+    width: '90%',
+    maxWidth: 390,
     borderRadius: borderRadius.xl,
     overflow: 'hidden',
     borderWidth: 1,
@@ -785,8 +777,8 @@ const $ = StyleSheet.create({
   },
   collectBtn: {
     marginTop: spacing.lg,
-    paddingHorizontal: wp(12),
-    paddingVertical: spacing.sm,
+    paddingHorizontal: wp(48),
+    paddingVertical: 14,
     borderRadius: borderRadius.full,
   },
   collectBtnText: {

@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { z } from 'zod';
 import { getContainer } from '../config/cosmos';
+import { missionService } from '../services/missionService';
 import { authMiddleware, AuthRequest } from '../auth/middleware';
 
 const router = Router();
@@ -97,8 +98,12 @@ router.post('/accept', authMiddleware, async (req: AuthRequest, res: Response) =
     const doc = resources[0];
     doc.status = 'accepted';
     doc.acceptedAt = new Date().toISOString();
-    await friendsContainer.item(doc.id, doc.fromUserId).replace(doc);
+    await friendsContainer.item(doc.id, doc.fromUserId).replace(doc, {
+      accessCondition: { type: 'IfMatch', condition: doc._etag },
+    });
 
+    void missionService.record(doc.fromUserId, { add_friend: 1 });
+    void missionService.record(req.userId!, { add_friend: 1 });
     res.json({ ok: true, message: 'Friend request accepted' });
   } catch (err: any) {
     if (err instanceof z.ZodError) {
@@ -188,6 +193,24 @@ router.get('/list', authMiddleware, async (req: AuthRequest, res: Response) => {
   } catch (err: any) {
     console.error('[friends] list error:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+router.post('/decline', authMiddleware, async (req: AuthRequest, res: Response) => {
+  const requestId = req.body?.requestId;
+  if (typeof requestId !== 'string') return res.status(400).json({ error: 'Invalid request' });
+  try {
+    const friends = getContainer('friends');
+    const { resources } = await friends.items.query({
+      query: 'SELECT * FROM c WHERE c.id = @id AND c.toUserId = @me AND c.status = "pending"',
+      parameters: [{ name: '@id', value: requestId }, { name: '@me', value: req.userId! }],
+    }).fetchAll();
+    if (!resources.length) return res.status(404).json({ error: 'Request no longer available' });
+    const doc = resources[0];
+    await friends.item(doc.id, doc.fromUserId).delete({ accessCondition: { type: 'IfMatch', condition: doc._etag } });
+    return res.json({ ok: true });
+  } catch {
+    return res.status(500).json({ error: 'Could not decline request' });
   }
 });
 
@@ -295,12 +318,14 @@ router.post('/gift', authMiddleware, async (req: AuthRequest, res: Response) => 
       return;
     }
 
-    // Transfer chips (deduct from sender, credit to receiver)
-    sender.chips -= amount;
-    receiver.chips += amount;
-
-    await usersContainer.item(req.userId!, req.userId!).replace(sender);
-    await usersContainer.item(friendUserId, friendUserId).replace(receiver);
+    // Do not replace either player's concurrent game or mission credits.
+    const { resource: debited } = await usersContainer.item(req.userId!, req.userId!).patch({
+      condition: `FROM c WHERE c.chips >= ${amount} AND c._etag = ${JSON.stringify(sender._etag)}`,
+      operations: [{ op: 'incr', path: '/chips', value: -amount }],
+    });
+    await usersContainer.item(friendUserId, friendUserId).patch([
+      { op: 'incr', path: '/chips', value: amount },
+    ]);
 
     // Log transaction for audit
     const txId = `gift_${req.userId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -318,10 +343,11 @@ router.post('/gift', authMiddleware, async (req: AuthRequest, res: Response) => 
       ttl: 30 * 24 * 60 * 60, // 30 day retention
     });
 
+    void missionService.record(req.userId!, { send_gift: 1, gift_chips: amount });
     res.json({
       ok: true,
       amount,
-      senderBalance: sender.chips,
+      senderBalance: debited!.chips,
       receiverName: receiver.displayName,
       dailyRemaining: MAX_DAILY_GIFT - (dailyTotal + amount),
     });

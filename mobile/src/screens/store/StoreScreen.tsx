@@ -326,38 +326,7 @@ function BonusCardShell({
       : 'rgba(255,255,255,0.08)';
 
 
-  // Pulsing gold border for available state
-  const borderPulse = useRef(new Animated.Value(0.35)).current;
-  useEffect(() => {
-    if (state !== 'available') { borderPulse.setValue(0.35); return; }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(borderPulse, { toValue: 0.6, duration: 1200, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
-        Animated.timing(borderPulse, { toValue: 0.35, duration: 1200, easing: Easing.inOut(Easing.ease), useNativeDriver: false }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [state, borderPulse]);
-
-  const animatedBorderColor = state === 'available'
-    ? borderPulse.interpolate({ inputRange: [0.35, 0.6], outputRange: ['rgba(212,175,55,0.35)', 'rgba(212,175,55,0.6)'] })
-    : borderColor;
-
   const priorityWidth = priority === 'high' ? wp(230) : wp(210);
-  const priorityShadow = priority === 'high'
-    ? Platform.select({
-        ios: { shadowColor: '#D4AF37', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.4, shadowRadius: 18 },
-        android: { elevation: 14 },
-        web: { boxShadow: '0 0 22px 6px rgba(212,175,55,0.28)' } as any,
-      })
-    : state === 'available'
-      ? Platform.select({
-          ios: { shadowColor: '#D4AF37', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.25, shadowRadius: 10 },
-          android: { elevation: 10 },
-          web: { boxShadow: '0 0 14px 2px rgba(212,175,55,0.18)' } as any,
-        })
-      : {};
 
   return (
     <Animated.View
@@ -365,9 +334,8 @@ function BonusCardShell({
         st.offerCard,
         {
           opacity: baseOpacity,
-          borderColor: animatedBorderColor,
+          borderColor,
           width: priorityWidth,
-          ...priorityShadow,
         },
       ] as any}
     >
@@ -730,53 +698,8 @@ function FeaturedDealBanner({
     return () => loop.stop();
   }, [claimedToday, btnPulse]);
 
-  // Banner pulse animation when unclaimed
-  const bannerPulse = useRef(new Animated.Value(1)).current;
-  useEffect(() => {
-    if (claimedToday) { bannerPulse.setValue(1); return; }
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(bannerPulse, { toValue: 1.015, duration: 1800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-        Animated.timing(bannerPulse, { toValue: 1, duration: 1800, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [claimedToday, bannerPulse]);
-
-  // Sparkle particles around icon
-  const SPARKLE_COUNT = 5;
-  const sparkles = useRef(
-    Array.from({ length: SPARKLE_COUNT }, () => ({
-      opacity: new Animated.Value(0),
-    })),
-  ).current;
-  useEffect(() => {
-    const anims = sparkles.map((s, i) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.delay(i * 400),
-          Animated.timing(s.opacity, { toValue: 0.9, duration: 600, useNativeDriver: true }),
-          Animated.timing(s.opacity, { toValue: 0, duration: 600, useNativeDriver: true }),
-          Animated.delay((SPARKLE_COUNT - 1 - i) * 400),
-        ]),
-      ),
-    );
-    anims.forEach(a => a.start());
-    return () => anims.forEach(a => a.stop());
-  }, [sparkles]);
-
-  // Sparkle dot positions in a ring around the icon
-  const sparklePositions = useMemo(() => {
-    const radius = wp(32);
-    return sparkles.map((_, i) => {
-      const angle = (i / SPARKLE_COUNT) * 2 * Math.PI - Math.PI / 2;
-      return { top: Math.sin(angle) * radius, left: Math.cos(angle) * radius };
-    });
-  }, [sparkles]);
-
   return (
-    <Animated.View style={[st.dealBanner, { transform: [{ scale: bannerPulse }] }] as any}>
+    <View style={st.dealBanner}>
       <LinearGradient
         colors={['rgba(212,175,55,0.12)', 'rgba(10,14,26,0.95)', 'rgba(212,175,55,0.06)'] as [string, string, ...string[]]}
         start={{ x: 0, y: 0 }}
@@ -785,18 +708,8 @@ function FeaturedDealBanner({
       />
       <Image source={STACK_ASSETS.large} style={st.dealBannerBgStack} resizeMode="contain" />
 
-      {/* Emoji with glow wrapper + sparkles */}
       <View style={st.dealBannerEmojiWrap}>
-        {sparklePositions.map((pos, i) => (
-          <Animated.View
-            key={i}
-            style={[
-              st.sparkleDot,
-              { opacity: sparkles[i].opacity, top: pos.top + wp(20), left: pos.left + wp(20) },
-            ] as any}
-          />
-        ))}
-        <Text style={st.dealBannerEmoji}>{'\uD83C\uDF81'}</Text>
+        <PremiumIcon name="gift" size={32} />
       </View>
       <Text style={st.dealBannerTitle}>FREE DAILY BONUS</Text>
       <Text style={st.dealBannerSub}>
@@ -822,7 +735,7 @@ function FeaturedDealBanner({
           </Pressable>
         </Animated.View>
       )}
-    </Animated.View>
+    </View>
   );
 }
 
@@ -1031,7 +944,6 @@ export default function StoreScreen() {
         </TouchableOpacity>
         <View style={st.headerCenter}>
           <Text style={st.headerTitle}>STORE</Text>
-          <View style={st.headerGlow} />
         </View>
         <View style={st.backBtn} />
       </View>
@@ -1160,20 +1072,6 @@ const st = StyleSheet.create({
     fontWeight: '900',
     color: colors.primary,
     letterSpacing: 4,
-    ...Platform.select({
-      web: { textShadow: '0 0 20px rgba(212,175,55,0.4)' } as any,
-    }),
-  } as any,
-  headerGlow: {
-    position: 'absolute',
-    width: wp(120),
-    height: hp(40),
-    borderRadius: wp(60),
-    backgroundColor: 'rgba(212,175,55,0.08)',
-    ...Platform.select({
-      ios: { shadowColor: '#D4AF37', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.3, shadowRadius: 30 },
-      web: { boxShadow: '0 0 40px 20px rgba(212,175,55,0.08)' } as any,
-    }),
   } as any,
 
   /* ── Chip Balance Row ── */
@@ -1288,11 +1186,6 @@ const st = StyleSheet.create({
     alignItems: 'center',
     marginBottom: hp(20),
     overflow: 'hidden' as const,
-    ...Platform.select({
-      ios: { shadowColor: '#D4AF37', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.3, shadowRadius: 16 },
-      android: { elevation: 12 },
-      web: { boxShadow: '0 0 20px 4px rgba(212,175,55,0.15)' } as any,
-    }),
   } as any,
   dealBannerBgStack: {
     position: 'absolute',
@@ -1309,30 +1202,13 @@ const st = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: hp(6),
-    ...Platform.select({
-      ios: { shadowColor: '#D4AF37', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.7, shadowRadius: 18 },
-      web: { boxShadow: '0 0 24px 10px rgba(212,175,55,0.3)' } as any,
-    }),
   } as any,
-  sparkleDot: {
-    position: 'absolute',
-    width: 5,
-    height: 5,
-    borderRadius: 2.5,
-    backgroundColor: '#FFD700',
-  } as any,
-  dealBannerEmoji: {
-    fontSize: fs(40),
-  },
   dealBannerTitle: {
     fontSize: fs(24),
     fontWeight: '900',
     color: '#E8C84A',
     letterSpacing: 3,
     marginBottom: hp(4),
-    ...Platform.select({
-      web: { textShadow: '0 0 12px rgba(212,175,55,0.3)' } as any,
-    }),
   } as any,
   dealBannerSub: {
     fontSize: fs(13),

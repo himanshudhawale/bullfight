@@ -4,6 +4,14 @@
 @description('Location for all resources')
 param location string = 'westus'
 
+@secure()
+@minLength(32)
+param jwtSecret string
+
+@secure()
+@minLength(32)
+param jwtRefreshSecret string
+
 @description('Cosmos DB account name')
 param cosmosAccountName string = 'bullfight-db'
 
@@ -85,7 +93,8 @@ resource cosmosDatabase 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases@2024
 // Cosmos containers
 var cosmosContainers = [
   { name: 'users', partitionKey: '/id' }
-  { name: 'data', partitionKey: '/id' }
+  { name: 'data', partitionKey: '/userId' }
+  { name: 'bullfight', partitionKey: '/id' }
   { name: 'gameHistory', partitionKey: '/sessionId' }
   { name: 'friends', partitionKey: '/fromUserId' }
   { name: 'messages', partitionKey: '/roomId' }
@@ -97,7 +106,7 @@ resource cosmosContainerResources 'Microsoft.DocumentDB/databaseAccounts/sqlData
     parent: cosmosDatabase
     name: c.name
     properties: {
-      resource: {
+      resource: union({
         id: c.name
         partitionKey: {
           paths: [c.partitionKey]
@@ -107,7 +116,7 @@ resource cosmosContainerResources 'Microsoft.DocumentDB/databaseAccounts/sqlData
           automatic: true
           indexingMode: 'consistent'
         }
-      }
+      }, c.name == 'data' ? { defaultTtl: -1 } : {})
     }
   }
 ]
@@ -192,6 +201,8 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
         }
       ]
       secrets: [
+        { name: 'jwt-secret', value: jwtSecret }
+        { name: 'jwt-refresh-secret', value: jwtRefreshSecret }
         {
           name: 'acr-password'
           value: acr.listCredentials().passwords[0].value
@@ -214,6 +225,8 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
           env: [
             { name: 'PORT', value: '3000' }
             { name: 'NODE_ENV', value: 'production' }
+            { name: 'JWT_SECRET', secretRef: 'jwt-secret' }
+            { name: 'JWT_REFRESH_SECRET', secretRef: 'jwt-refresh-secret' }
             { name: 'COSMOS_ENDPOINT', value: cosmosAccount.properties.documentEndpoint }
             { name: 'COSMOS_KEY', secretRef: 'cosmos-key' }
             { name: 'COSMOS_DATABASE', value: 'bullfight' }
@@ -221,18 +234,8 @@ resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
         }
       ]
       scale: {
-        minReplicas: 0
-        maxReplicas: 10
-        rules: [
-          {
-            name: 'http-scale'
-            http: {
-              metadata: {
-                concurrentRequests: '50'
-              }
-            }
-          }
-        ]
+        minReplicas: 1
+        maxReplicas: 1
       }
     }
   }

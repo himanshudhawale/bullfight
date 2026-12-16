@@ -12,6 +12,7 @@ import {
 } from '../auth/authService';
 import { authMiddleware, AuthRequest } from '../auth/middleware';
 import { isInvalidSession, revokeSession } from '../auth/sessions';
+import { missionService } from '../services/missionService';
 
 const router = Router();
 
@@ -151,6 +152,9 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
       res.status(404).json({ error: 'User not found' });
       return;
     }
+    void missionService.record(req.userId!, {
+      daily_login: 1, chip_balance: user.chips, vip_level: user.vipLevel, login_streak: user.loginStreak ?? 0,
+    });
     res.json(user);
   } catch (err: any) {
     res.status(500).json({ error: 'Could not load player account' });

@@ -567,6 +567,10 @@ export class PokerTable {
     }, SHOWDOWN_DELAY_MS);
   }
 
+  handContribution(seat: PokerSeat): number {
+    return (this.collected.get(seat) ?? 0) + seat.totalBetThisRound;
+  }
+
   private _awardPotToLastPlayer(winner: PokerSeat): void {
     this._clearActionTimer();
     this.phase = 'showdown';

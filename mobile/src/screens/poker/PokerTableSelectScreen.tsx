@@ -42,7 +42,8 @@ export default function PokerTableSelectScreen() {
     const refresh = () => { socketService.getSocket()?.emit('poker:list_tables'); };
     socketService.on('poker:tables', handleTables);
     socketService.on('connect', refresh);
-    void socketService.connect().then(refresh).catch(() => {
+    if (socketService.getSocket()?.connected) refresh();
+    else void socketService.connect().catch(() => {
       if (mounted) { setError('Could not load tables. Go back and try again.'); setLoading(false); }
     });
     const timeout = setTimeout(() => {

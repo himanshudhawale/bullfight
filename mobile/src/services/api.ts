@@ -217,7 +217,7 @@ class ApiService {
   }
 
   async acceptFriendRequest(friendshipId: string) {
-    const { data } = await this.client.post('/friends/accept', { friendshipId });
+    const { data } = await this.client.post('/friends/accept', { requestId: friendshipId });
     return data;
   }
 
@@ -226,14 +226,21 @@ class ApiService {
     return data;
   }
 
+  async declineFriendRequest(requestId: string) {
+    await this.client.post('/friends/decline', { requestId });
+  }
+
   async getFriendsList() {
     const { data } = await this.client.get('/friends/list');
-    return data;
+    return data.map((friend: { userId: string; online: boolean; onlineStatus?: string }) => ({
+      ...friend, id: friend.userId, friendId: friend.userId,
+      onlineStatus: friend.onlineStatus ?? (friend.online ? 'online' : 'offline'),
+    }));
   }
 
   async getPendingRequests() {
     const { data } = await this.client.get('/friends/pending');
-    return data;
+    return data.map((request: { requestId: string }) => ({ ...request, id: request.requestId }));
   }
 
   async searchUsers(q: string) {
@@ -243,7 +250,7 @@ class ApiService {
 
   // ---- Gifts ----
   async sendGift(toUserId: string, amount: number) {
-    const { data } = await this.client.post('/friends/gift', { toUserId, amount });
+    const { data } = await this.client.post('/friends/gift', { friendUserId: toUserId, amount });
     return data;
   }
 
@@ -259,18 +266,22 @@ class ApiService {
 
   // ---- Clubs ----
   async createClub(body: { name: string; description?: string; isPublic?: boolean; minVipLevel?: number }) {
-    const { data } = await this.client.post('/clubs', body);
+    const { name, description, ...settings } = body;
+    const { data } = await this.client.post('/clubs', { name, description, settings });
     return data;
   }
 
-  async getClubs(params?: { search?: string; page?: number }) {
-    const { data } = await this.client.get('/clubs', { params });
+  async getClubs({ search, page = 1, mine }: { search?: string; page?: number; mine?: boolean } = {}) {
+    const { data } = await this.client.get('/clubs', { params: { name: search, offset: (page - 1) * 20, mine } });
     return data;
   }
 
   async getClub(clubId: string) {
     const { data } = await this.client.get(`/clubs/${clubId}`);
-    return data;
+    return {
+      ...data, ...data.settings,
+      members: data.members.map((m: { memberUserId: string }) => ({ ...m, userId: m.memberUserId })),
+    };
   }
 
   async joinClub(clubId: string) {
@@ -310,7 +321,9 @@ class ApiService {
 
   async getClubRankings(clubId: string) {
     const { data } = await this.client.get(`/clubs/${clubId}/rankings`);
-    return data;
+    return data.map((entry: { donorUserId: string; donorDisplayName: string; totalDonated: number }) => ({
+      userId: entry.donorUserId, displayName: entry.donorDisplayName, amount: entry.totalDonated,
+    }));
   }
 
   async getClubChat(clubId: string) {
@@ -340,12 +353,12 @@ class ApiService {
   }
 
   async getAchievements() {
-    const { data } = await this.client.get('/achievements');
-    return data;
+    const { data } = await this.client.get('/missions/achievements');
+    return data.achievements;
   }
 
   async claimMission(missionId: string) {
-    const { data } = await this.client.post(`/missions/${missionId}/claim`);
+    const { data } = await this.client.post(`/missions/${encodeURIComponent(missionId)}/claim`);
     return data;
   }
 

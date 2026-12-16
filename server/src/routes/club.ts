@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { z } from 'zod';
 import { authMiddleware, AuthRequest as BaseAuthRequest } from '../auth/middleware';
 import { ClubService } from '../services/clubService';
+import { missionService } from '../services/missionService';
 
 type AuthRequest = BaseAuthRequest & { params: Record<string, string> };
 
@@ -34,6 +35,7 @@ router.post('/', async (req: AuthRequest, res: Response) => {
       body.avatarUrl,
       body.settings,
     );
+    void missionService.record(req.userId!, { create_club: 1 });
     res.status(201).json(club);
   } catch (err: any) {
     if (err instanceof z.ZodError) {
@@ -51,7 +53,7 @@ router.get('/', async (req: AuthRequest, res: Response) => {
     const name = req.query.name as string | undefined;
     const offset = parseInt(req.query.offset as string) || 0;
     const limit = Math.min(parseInt(req.query.limit as string) || 20, 50);
-    const clubs = await clubService.searchClubs(name, offset, limit);
+    const clubs = await clubService.listClubs(req.userId!, req.query.mine === 'true', name, offset, limit);
     res.json(clubs);
   } catch (err: any) {
     console.error('[club] search error:', err);
@@ -196,7 +198,7 @@ router.get('/:id/rankings', async (req: AuthRequest, res: Response) => {
 // ---- Chat History ----
 router.get('/:id/chat', async (req: AuthRequest, res: Response) => {
   try {
-    const messages = await clubService.getChatMessages(req.params.id);
+    const messages = await clubService.getChatMessages(req.params.id, req.userId!);
     res.json(messages);
   } catch (err: any) {
     console.error('[club] chat history error:', err);
